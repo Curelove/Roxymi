@@ -1,4 +1,12 @@
-# Bangumi 追番管理器 (Bangumi Manager)
+# 洛琪米 Roxymi
+
+管理追番进度、整理收藏、写观片手札。原名 Bangumi Manager。
+
+[Windows 桌面版和新版插件（Beta）](https://github.com/Curelove/Roxymi/releases/tag/v1.2.0-beta.1) · [插件正式版](https://github.com/Curelove/Roxymi/releases/latest) · [开发分支](https://github.com/Curelove/Roxymi/tree/dev)
+
+Windows 用户建议下载文件名以 **Roxymi-Setup** 开头的安装包。旧版插件目录名仍为 `bangumi-manager`，请保留已有档案与设置。公开包不附带个人三维角色模型。
+
+## Obsidian 插件正式版说明
 
 > **把你的 Obsidian 变成跨桌面与移动端的私人追番与 ACG 原画典藏馆。**  
 > 集 **Bangumi 追番自动编目**、**六大典藏展馆（追番 / 全部番剧 / 角色 / 画册 / 音声 / 游戏）**、**四站评分对比（Bangumi / AniList / MyAnimeList / Filmarks）**、**2.5D 画廊展墙与精装翻书画集**、**3D 原画展厅双子视图与 Blender 精雕 PBR 装帧**、**洛琪希动态伴读视线交互**、**角色跨番等身标尺**、**观片手札帧级空降** 及 **漫猫单集唯一 RSS + qBittorrent 自动追番下载** 于一体的 Obsidian 全平台插件（支持 Windows / macOS / Linux / Android / iOS）。
@@ -53,14 +61,14 @@
 2. 打开 BRAT 插件设置，点击 **Add Beta plugin**，填入本仓库地址：
 
 ```text
-https://github.com/Curelove/bangumi-manager
+https://github.com/Curelove/Roxymi
 ```
 
 3. 点击 **Add Plugin** 完成后，返回「设置 -> 第三方插件」开启 **Bangumi 追番管理器** 即可。
 
 ### 方式二：通过 GitHub Releases 手动安装
 
-1. 前往 [Releases 页面](https://github.com/Curelove/bangumi-manager/releases) 下载最新版本的 **`main.js`** 与 **`manifest.json`** 两个文件。
+1. 前往 [Releases 页面](https://github.com/Curelove/Roxymi/releases) 下载最新版本的 **`main.js`** 与 **`manifest.json`** 两个文件。
 2. 在你的 Obsidian 仓库下新建插件文件夹 `.obsidian/plugins/bangumi-manager/`，将上述两个文件放入其中。
 3. 重新加载 Obsidian 或刷新第三方插件列表，启用 **Bangumi 追番管理器**。
 
@@ -133,7 +141,7 @@ https://github.com/Curelove/bangumi-manager
 
 ## 帮助、反馈与交流
 
-- **提交 Bug 或功能建议**：[GitHub Issues](https://github.com/Curelove/bangumi-manager/issues)（可在插件设置底部点击「**📋 复制排障环境信息**」一键复制版本与运行环境模板后粘贴提交）。
+- **提交 Bug 或功能建议**：[GitHub Issues](https://github.com/Curelove/Roxymi/issues)（可在插件设置底部点击「**📋 复制排障环境信息**」一键复制版本与运行环境模板后粘贴提交）。
 - **官方 QQ 交流群**：`912120107`。
 - **致谢**：早期动画库目录设计思路曾参考 UP 主「一般の智人」的教程《Obsidian + Bangumi 动画库搭建与实时追番教程》及 [@北漠海](https://github.com/beimohai/Bangumi-to-obsidian-lite) 的开源脚本项目，谨致谢忱。
 
