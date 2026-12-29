@@ -12,6 +12,28 @@ function isForcedMobileTestEnv() {
   return typeof window !== "undefined" && Boolean(window.__BANGUMI_FORCE_MOBILE_ENV__);
 }
 
+function getStandaloneHostBridge() {
+  if (isForcedMobileTestEnv()) return null;
+  if (Platform && Platform.isMobile) return null;
+  if (typeof globalThis !== "undefined" && globalThis.__BANGUMI_STANDALONE_BRIDGE__) {
+    return globalThis.__BANGUMI_STANDALONE_BRIDGE__;
+  }
+  if (typeof window !== "undefined" && window.__BANGUMI_STANDALONE_BRIDGE__) {
+    return window.__BANGUMI_STANDALONE_BRIDGE__;
+  }
+  return null;
+}
+
+function isStandaloneDesktop() {
+  if (isForcedMobileTestEnv()) return false;
+  if (Platform && Platform.isMobile) return false;
+  const bridge = getStandaloneHostBridge();
+  if (bridge && bridge.isStandaloneDesktop !== false) return true;
+  if (typeof globalThis !== "undefined" && Boolean(globalThis.__BANGUMI_STANDALONE_DESKTOP__)) return true;
+  if (typeof window !== "undefined" && Boolean(window.__BANGUMI_STANDALONE_DESKTOP__)) return true;
+  return false;
+}
+
 function tryRequireNode(modName) {
   if (isForcedMobileTestEnv()) return null;
   if (Platform && Platform.isMobile) return null;
@@ -92,13 +114,20 @@ function openExternalUrlInSystemBrowser(rawUrl) {
 
   if (isDesktopNodeAvailable()) {
     try {
-      const electron = tryRequireNode("electron");
-      if (electron && electron.shell && typeof electron.shell.openExternal === "function") {
-        const ret = electron.shell.openExternal(targetUrl);
-        if (ret && typeof ret.catch === "function") {
-          ret.catch(() => {});
+      const bridge = getStandaloneHostBridge();
+      if (bridge && typeof bridge.openExternal === "function") {
+        const handled = bridge.openExternal(targetUrl);
+        if (handled !== false) return true;
+      }
+      if (!isStandaloneDesktop()) {
+        const electron = tryRequireNode("electron");
+        if (electron && electron.shell && typeof electron.shell.openExternal === "function") {
+          const ret = electron.shell.openExternal(targetUrl);
+          if (ret && typeof ret.catch === "function") {
+            ret.catch(() => {});
+          }
+          return true;
         }
-        return true;
       }
     } catch (_) {}
   }
@@ -110,6 +139,160 @@ function openExternalUrlInSystemBrowser(rawUrl) {
     }
   } catch (_) {}
   return false;
+}
+
+/**
+ * 统一打开外部 URL 或应用协议（http(s)://、steam://、ani://、kazumi:// 等）：
+ * - 独立桌面端优先走 getStandaloneHostBridge().openExternal，避免 Electron 35 渲染进程 shell 挂起；
+ * - Obsidian 桌面端走 electron.shell.openExternal；
+ * - 移动端或回退走 <a> / window.open。
+ */
+function openExternalUriCrossPlatform(rawUri) {
+  const clean = String(rawUri || "").trim().replace(/[\r\n\0]/g, "");
+  if (!clean) return false;
+  if (/^https?:\/\//i.test(clean)) {
+    return openExternalUrlInSystemBrowser(clean);
+  }
+  if (/^(?:javascript|vbscript|data|file):/i.test(clean)) {
+    return false;
+  }
+
+  if (isDesktopNodeAvailable()) {
+    try {
+      const bridge = getStandaloneHostBridge();
+      if (bridge && typeof bridge.openExternal === "function") {
+        const handled = bridge.openExternal(clean);
+        if (handled !== false) return true;
+      }
+      if (!isStandaloneDesktop()) {
+        const electron = tryRequireNode("electron");
+        if (electron?.shell && typeof electron.shell.openExternal === "function") {
+          const ret = electron.shell.openExternal(clean);
+          if (ret && typeof ret.catch === "function") {
+            ret.catch(() => {});
+          }
+          return true;
+        }
+      }
+    } catch (_) {}
+  }
+
+  try {
+    if (typeof document !== "undefined" && document.body) {
+      const a = document.createElement("a");
+      a.href = clean;
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        try {
+          a.remove();
+        } catch (_) {}
+      }, 300);
+      return true;
+    }
+  } catch (_) {}
+
+  try {
+    if (typeof window !== "undefined" && typeof window.open === "function") {
+      window.open(clean, "_blank", "noopener,noreferrer");
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+/**
+ * 在系统文件管理器中定位并高亮指定本地路径（独立桌面端优先走 preload/main IPC）。
+ */
+function revealItemInFolderCrossPlatform(rawAbsPath) {
+  if (!isDesktopNodeAvailable()) return false;
+  const clean = String(rawAbsPath || "").trim();
+  if (!clean || /[\x00-\x1F\x7F]/.test(clean)) return false;
+  const fsMod = tryRequireNode("fs");
+  const pathMod = tryRequireNode("path");
+  const norm = pathMod ? pathMod.normalize(clean) : clean;
+  if (fsMod && !fsMod.existsSync(norm)) return false;
+
+  try {
+    const bridge = getStandaloneHostBridge();
+    if (bridge && typeof bridge.showItemInFolder === "function") {
+      if (bridge.showItemInFolder(norm)) return true;
+    }
+    if (!isStandaloneDesktop()) {
+      const electron = tryRequireNode("electron");
+      if (electron?.shell && typeof electron.shell.showItemInFolder === "function") {
+        electron.shell.showItemInFolder(norm);
+        return true;
+      }
+    }
+  } catch (_) {}
+  return false;
+}
+
+/**
+ * 安全将本地文件移入系统回收站（自动拒绝 UNC 网络路径；独立桌面端优先走 main IPC）。
+ */
+async function trashLocalPathCrossPlatform(rawAbsPath) {
+  if (!isDesktopNodeAvailable()) return { ok: false, unsupported: true };
+  const clean = String(rawAbsPath || "").trim();
+  if (!clean || /[\x00-\x1F\x7F]/.test(clean)) return { ok: false, error: "无效路径" };
+  const fsMod = tryRequireNode("fs");
+  const pathMod = tryRequireNode("path");
+  const norm = pathMod ? pathMod.normalize(clean) : clean;
+  if (norm.startsWith("\\\\")) {
+    return { ok: false, unsupported: true, error: "UNC 网络路径不支持系统回收站" };
+  }
+  if (fsMod && !fsMod.existsSync(norm)) {
+    return { ok: false, notFound: true, error: "文件不存在" };
+  }
+
+  try {
+    const bridge = getStandaloneHostBridge();
+    if (bridge && typeof bridge.trashItem === "function") {
+      const trashed = await bridge.trashItem(norm);
+      if (trashed && (!fsMod || !fsMod.existsSync(norm))) {
+        return { ok: true, method: "standalone_bridge" };
+      }
+    }
+    if (!isStandaloneDesktop()) {
+      const electron = tryRequireNode("electron");
+      const shell = electron?.shell || tryRequireNode("@electron/remote")?.shell;
+      if (shell && typeof shell.trashItem === "function") {
+        await shell.trashItem(norm);
+        return { ok: true, method: "electron_trashItem" };
+      }
+    }
+  } catch (err) {
+    return { ok: false, unsupported: true, error: err?.message || "操作被拒绝" };
+  }
+  return { ok: false, unsupported: true, error: "缺少系统回收站接口" };
+}
+
+/**
+ * 安全读取 Windows .lnk 快捷方式目标信息（独立桌面端优先走 main IPC）。
+ */
+function readShortcutLinkCrossPlatform(rawLnkPath) {
+  if (!isDesktopNodeAvailable()) return null;
+  const clean = String(rawLnkPath || "").trim();
+  if (!clean || !/\.lnk$/i.test(clean) || /[\x00-\x1F\x7F]/.test(clean)) return null;
+  const pathMod = tryRequireNode("path");
+  const norm = pathMod ? pathMod.normalize(clean) : clean;
+
+  try {
+    const bridge = getStandaloneHostBridge();
+    if (bridge && typeof bridge.readShortcutLink === "function") {
+      const info = bridge.readShortcutLink(norm);
+      if (info && info.target) return info;
+    }
+    if (!isStandaloneDesktop()) {
+      const electron = tryRequireNode("electron");
+      if (electron?.shell && typeof electron.shell.readShortcutLink === "function") {
+        return electron.shell.readShortcutLink(norm) || null;
+      }
+    }
+  } catch (_) {}
+  return null;
 }
 
 /**
@@ -518,6 +701,15 @@ async function pickNativeFolderOnDesktop(options = {}) {
     }
   } catch (_) {}
 
+  // 1.5 独立桌面端主进程原生对话框桥接（免 @electron/remote）
+  try {
+    const bridge = getStandaloneHostBridge();
+    if (bridge && typeof bridge.pickFolder === "function") {
+      const picked = await bridge.pickFolder({ title, initialDir });
+      return String(picked || "").trim();
+    }
+  } catch (_) {}
+
   const cp = tryRequireNode("child_process");
   const fsMod = tryRequireNode("fs");
   const pathMod = tryRequireNode("path");
@@ -664,6 +856,15 @@ async function pickNativeFilesOnDesktop(options = {}) {
         return res.filePaths.filter(Boolean);
       }
       if (res && res.canceled) return [];
+    }
+  } catch (_) {}
+
+  // 1.5 独立桌面端主进程原生对话框桥接（免 @electron/remote）
+  try {
+    const bridge = getStandaloneHostBridge();
+    if (bridge && typeof bridge.pickFiles === "function") {
+      const picked = await bridge.pickFiles({ title, initialDir, multi, extensions: exts });
+      return Array.isArray(picked) ? picked.filter(Boolean) : [];
     }
   } catch (_) {}
 
@@ -1061,12 +1262,67 @@ async function ensureAdapterFolderExists(app, relDirPath) {
   }
 }
 
+function getBundledAssetsRoot() {
+  if (!isStandaloneDesktop()) return "";
+  const bridge = getStandaloneHostBridge();
+  if (bridge && typeof bridge.getBundledAssetsRoot === "function") {
+    try {
+      const r = bridge.getBundledAssetsRoot();
+      if (r) return String(r);
+    } catch (_) {}
+  }
+  if (typeof globalThis !== "undefined" && globalThis.__BANGUMI_BUNDLED_ASSETS_ROOT__) {
+    return String(globalThis.__BANGUMI_BUNDLED_ASSETS_ROOT__);
+  }
+  return "";
+}
+
+function resolveBundledPluginAssetAbsPath(subRelPath) {
+  const root = getBundledAssetsRoot();
+  if (!root) return "";
+  const fs = tryRequireNode("fs");
+  const path = tryRequireNode("path");
+  if (!fs || !path) return "";
+  let clean = toPosixPath(subRelPath).replace(/^\/+/, "");
+  if (clean.startsWith("assets/")) clean = clean.slice("assets/".length);
+  if (!clean || clean.includes("..")) return "";
+  const rootResolved = path.resolve(root);
+  const abs = path.resolve(rootResolved, ...clean.split("/").filter(Boolean));
+  if (abs !== rootResolved && !abs.startsWith(rootResolved + path.sep)) return "";
+  try {
+    if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+      return abs;
+    }
+  } catch (_) {}
+  return "";
+}
+
+function getBundledPluginAssetUrl(subRelPath) {
+  if (!isStandaloneDesktop()) return "";
+  let clean = toPosixPath(subRelPath).replace(/^\/+/, "");
+  if (clean.startsWith("assets/")) clean = clean.slice("assets/".length);
+  if (!clean || clean.includes("..")) return "";
+  const bridge = getStandaloneHostBridge();
+  if (bridge && typeof bridge.getBundledAssetUrl === "function") {
+    try {
+      const u = bridge.getBundledAssetUrl(clean);
+      if (u) return u;
+    } catch (_) {}
+  }
+  const encoded = clean
+    .split("/")
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+  return encoded ? `bm-fs://bundled/${encoded}` : "";
+}
+
 async function pluginAssetExists(plugin, subRelPath) {
   const adapter = plugin?.app?.vault?.adapter;
   const fullRel = posixJoin(getPluginRelDir(plugin), subRelPath);
   if (adapter && typeof adapter.exists === "function") {
     try {
-      return await adapter.exists(fullRel);
+      if (await adapter.exists(fullRel)) return true;
     } catch (_) {}
   }
   const fs = tryRequireNode("fs");
@@ -1074,8 +1330,17 @@ async function pluginAssetExists(plugin, subRelPath) {
   const basePath = typeof adapter?.getBasePath === "function" ? adapter.getBasePath() : "";
   if (fs && path && basePath) {
     try {
-      return fs.existsSync(path.join(basePath, fullRel));
+      if (fs.existsSync(path.join(basePath, fullRel))) return true;
     } catch (_) {}
+  }
+  if (isStandaloneDesktop()) {
+    if (resolveBundledPluginAssetAbsPath(subRelPath)) return true;
+    const bridge = getStandaloneHostBridge();
+    if (bridge && typeof bridge.bundledAssetExists === "function") {
+      try {
+        if (await bridge.bundledAssetExists(subRelPath)) return true;
+      } catch (_) {}
+    }
   }
   return false;
 }
@@ -1084,14 +1349,36 @@ async function readPluginAssetBinary(plugin, subRelPath) {
   const adapter = plugin?.app?.vault?.adapter;
   const fullRel = posixJoin(getPluginRelDir(plugin), subRelPath);
   if (adapter && typeof adapter.readBinary === "function") {
-    return await adapter.readBinary(fullRel);
+    try {
+      const hasFile = typeof adapter.exists === "function" ? await adapter.exists(fullRel) : true;
+      if (hasFile) {
+        return await adapter.readBinary(fullRel);
+      }
+    } catch (err) {
+      if (!isStandaloneDesktop()) throw err;
+    }
   }
   const fs = tryRequireNode("fs");
   const path = tryRequireNode("path");
   const basePath = typeof adapter?.getBasePath === "function" ? adapter.getBasePath() : "";
   if (fs && path && basePath) {
-    const buf = fs.readFileSync(path.join(basePath, fullRel));
-    return toArrayBuffer(buf);
+    const absVault = path.join(basePath, fullRel);
+    if (fs.existsSync(absVault)) {
+      const buf = fs.readFileSync(absVault);
+      return toArrayBuffer(buf);
+    }
+  }
+  if (isStandaloneDesktop()) {
+    const bundledAbs = resolveBundledPluginAssetAbsPath(subRelPath);
+    if (bundledAbs && fs) {
+      const buf = fs.readFileSync(bundledAbs);
+      return toArrayBuffer(buf);
+    }
+    const bridge = getStandaloneHostBridge();
+    if (bridge && typeof bridge.readBundledAssetBinary === "function") {
+      const data = await bridge.readBundledAssetBinary(subRelPath);
+      if (data) return toArrayBuffer(data);
+    }
   }
   throw new Error(`无法读取插件资源文件: ${fullRel}`);
 }
@@ -1290,6 +1577,31 @@ async function fetchBinaryCrossPlatform(url, options = {}) {
 function getPluginAssetResourceUrl(plugin, subRelPath) {
   const adapter = plugin?.app?.vault?.adapter;
   const fullRel = posixJoin(getPluginRelDir(plugin), subRelPath);
+  const standalone = isStandaloneDesktop();
+  if (standalone) {
+    const fs = tryRequireNode("fs");
+    const path = tryRequireNode("path");
+    const basePath = typeof adapter?.getBasePath === "function" ? adapter.getBasePath() : "";
+    let existsInVault = false;
+    if (typeof adapter?.existsSync === "function") {
+      try {
+        existsInVault = Boolean(adapter.existsSync(fullRel));
+      } catch (_) {}
+    } else if (fs && path && basePath) {
+      try {
+        existsInVault = fs.existsSync(path.join(basePath, fullRel));
+      } catch (_) {}
+    }
+    if (existsInVault && adapter && typeof adapter.getResourcePath === "function") {
+      try {
+        return adapter.getResourcePath(fullRel);
+      } catch (_) {}
+    }
+    if (resolveBundledPluginAssetAbsPath(subRelPath)) {
+      return getBundledPluginAssetUrl(subRelPath);
+    }
+    if (!existsInVault) return "";
+  }
   if (adapter && typeof adapter.getResourcePath === "function") {
     try {
       return adapter.getResourcePath(fullRel);
@@ -1300,6 +1612,11 @@ function getPluginAssetResourceUrl(plugin, subRelPath) {
 
 module.exports = {
   isForcedMobileTestEnv,
+  getStandaloneHostBridge,
+  isStandaloneDesktop,
+  getBundledAssetsRoot,
+  resolveBundledPluginAssetAbsPath,
+  getBundledPluginAssetUrl,
   tryRequireNode,
   isMobileEnv,
   isIosEnv,
@@ -1307,6 +1624,10 @@ module.exports = {
   isTabletEnv,
   isPhoneEnv,
   openExternalUrlInSystemBrowser,
+  openExternalUriCrossPlatform,
+  revealItemInFolderCrossPlatform,
+  trashLocalPathCrossPlatform,
+  readShortcutLinkCrossPlatform,
   openExternalSchemeWithFallback,
   isDesktopNodeAvailable,
   normalizeUnicodeNfc,

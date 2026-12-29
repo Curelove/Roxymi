@@ -20,8 +20,10 @@ const { Notice } = require("obsidian");
 const {
   tryRequireNode,
   isDesktopNodeAvailable,
-  isMobileEnv
+  isMobileEnv,
+  readShortcutLinkCrossPlatform
 } = require("./platform-env.js");
+const capsuleConflictGuard = require("./capsule-conflict-guard.js");
 
 const WATCHER_VERSION = "2.2.0";
 const WATCHER_EXE_NAME = "bm-game-watcher.exe";
@@ -394,13 +396,10 @@ function resolveRawGamePathToExeOrSteamDir(fsMod, pathMod, rawPath) {
   }
   if (ext === ".lnk") {
     try {
-      const electron = tryRequireNode("electron");
-      if (electron?.shell && typeof electron.shell.readShortcutLink === "function") {
-        const info = electron.shell.readShortcutLink(clean);
-        if (info && info.target && fsMod.existsSync(info.target)) {
-          if (pathMod.extname(info.target).toLowerCase() === ".exe") {
-            return { kind: "exe", exePath: info.target };
-          }
+      const info = readShortcutLinkCrossPlatform(clean);
+      if (info && info.target && fsMod.existsSync(info.target)) {
+        if (pathMod.extname(info.target).toLowerCase() === ".exe") {
+          return { kind: "exe", exePath: info.target };
         }
       }
     } catch (_) {}
@@ -2571,6 +2570,11 @@ async function syncFromBackgroundLedger(plugin, opts = {}) {
     return { syncedCount: 0, liveCount: 0 };
   }
 
+  const syncLock = capsuleConflictGuard.acquirePlaytimeSyncLock(paths.vaultDir || "default");
+  if (!syncLock.acquired) {
+    return { syncedCount: 0, liveCount: rt.liveSessions.size, skippedLockedByOtherHost: true };
+  }
+
   rt.syncBusy = true;
   let syncedCount = 0;
   const syncedSummary = [];
@@ -2735,6 +2739,7 @@ async function syncFromBackgroundLedger(plugin, opts = {}) {
       }
     }
   } finally {
+    syncLock.release();
     rt.syncBusy = false;
   }
 

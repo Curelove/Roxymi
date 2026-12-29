@@ -454,8 +454,8 @@ const LOCAL_MEDIA_LINKER_CSS = String.raw`
   border-radius:999px;
   font-size:12px;
   font-weight:600;
-  color:var(--bm7-ok, #2f9e6e);
-  background:color-mix(in srgb, var(--bm7-ok, #2f9e6e) 12%, transparent);
+  color:var(--bm7-ok, #476477);
+  background:color-mix(in srgb, var(--bm7-ok, #476477) 12%, transparent);
 }
 .bm-lk-pane-tools{
   display:flex;
@@ -712,7 +712,7 @@ const LOCAL_MEDIA_LINKER_CSS = String.raw`
   flex-shrink:0;
   background:var(--bm7-ink-3, var(--text-faint));
 }
-.bm-lk-status-dot.is-ok{background:var(--bm7-ok, #2f9e6e);}
+.bm-lk-status-dot.is-ok{background:var(--bm7-ok, #476477);}
 .bm-lk-status-dot.is-offline{background:var(--bm7-gold, #c6922a);}
 .bm-lk-status-dot.is-missing{background:var(--bm7-live, #e5484d);}
 
@@ -971,8 +971,8 @@ const LOCAL_MEDIA_LINKER_CSS = String.raw`
 }
 .bm-linker-shell .bm-lk-ep-slot.is-watched{
   border-style:solid !important;
-  border-color:color-mix(in srgb, var(--bm7-ok, #2f9e6e) 35%, var(--bm7-line, var(--background-modifier-border))) !important;
-  background:color-mix(in srgb, var(--bm7-ok, #2f9e6e) 9%, var(--bm7-surface, var(--background-primary))) !important;
+  border-color:color-mix(in srgb, var(--bm7-ok, #476477) 35%, var(--bm7-line, var(--background-modifier-border))) !important;
+  background:color-mix(in srgb, var(--bm7-ok, #476477) 9%, var(--bm7-surface, var(--background-primary))) !important;
   color:var(--bm7-ink-2, var(--text-muted)) !important;
 }
 .bm-linker-shell .bm-lk-ep-slot.is-missing{
@@ -1221,8 +1221,8 @@ const LOCAL_MEDIA_LINKER_CSS = String.raw`
   background:color-mix(in srgb, var(--bm7-live, #e5484d) 8%, var(--bm7-panel-bg, var(--bm7-surface, var(--background-primary))));
 }
 .bm-lk-attn-header.is-ok{
-  border-color:color-mix(in srgb, var(--bm7-ok, #2f9e6e) 36%, var(--bm7-line, var(--background-modifier-border)));
-  background:color-mix(in srgb, var(--bm7-ok, #2f9e6e) 8%, var(--bm7-panel-bg, var(--bm7-surface, var(--background-primary))));
+  border-color:color-mix(in srgb, var(--bm7-ok, #476477) 36%, var(--bm7-line, var(--background-modifier-border)));
+  background:color-mix(in srgb, var(--bm7-ok, #476477) 8%, var(--bm7-panel-bg, var(--bm7-surface, var(--background-primary))));
 }
 .bm-lk-attn-title-wrap{
   display:flex;
@@ -1243,7 +1243,7 @@ const LOCAL_MEDIA_LINKER_CSS = String.raw`
   color:var(--bm7-live, #e5484d);
 }
 .bm-lk-attn-header.is-ok .bm-lk-attn-title svg{
-  color:var(--bm7-ok, #2f9e6e);
+  color:var(--bm7-ok, #476477);
 }
 .bm-lk-attn-count{
   display:inline-flex;
@@ -1256,8 +1256,8 @@ const LOCAL_MEDIA_LINKER_CSS = String.raw`
   color:var(--bm7-live, #e5484d);
 }
 .bm-lk-attn-count.is-ok{
-  background:color-mix(in srgb, var(--bm7-ok, #2f9e6e) 15%, transparent);
-  color:var(--bm7-ok, #2f9e6e);
+  background:color-mix(in srgb, var(--bm7-ok, #476477) 15%, transparent);
+  color:var(--bm7-ok, #476477);
 }
 .bm-lk-attn-body{
   flex:1 1 auto;
@@ -1393,8 +1393,8 @@ const LOCAL_MEDIA_LINKER_CSS = String.raw`
   gap:10px;
   padding:34px 20px;
   border-radius:14px;
-  border:1px solid color-mix(in srgb, var(--bm7-ok, #2f9e6e) 35%, var(--bm7-line, var(--background-modifier-border)));
-  background:color-mix(in srgb, var(--bm7-ok, #2f9e6e) 7%, var(--bm7-surface, var(--background-primary)));
+  border:1px solid color-mix(in srgb, var(--bm7-ok, #476477) 35%, var(--bm7-line, var(--background-modifier-border)));
+  background:color-mix(in srgb, var(--bm7-ok, #476477) 7%, var(--bm7-surface, var(--background-primary)));
 }
 .bm-lk-attn-ok-icon{
   display:inline-flex;
@@ -1403,8 +1403,8 @@ const LOCAL_MEDIA_LINKER_CSS = String.raw`
   width:42px;
   height:42px;
   border-radius:50%;
-  background:color-mix(in srgb, var(--bm7-ok, #2f9e6e) 15%, transparent);
-  color:var(--bm7-ok, #2f9e6e);
+  background:color-mix(in srgb, var(--bm7-ok, #476477) 15%, transparent);
+  color:var(--bm7-ok, #476477);
 }
 
 /* v0.9.9 未建档目录「批量识别并新建动画笔记」三态入藏队列面板 */

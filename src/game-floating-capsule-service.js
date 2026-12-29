@@ -22,10 +22,15 @@ const {
   tryRequireNode,
   isDesktopNodeAvailable,
   isMobileEnv,
-  toSafeFileUrl
+  isStandaloneDesktop,
+  toSafeFileUrl,
+  getStandaloneHostBridge,
+  openExternalUriCrossPlatform,
+  readShortcutLinkCrossPlatform
 } = require("./platform-env.js");
 const { normalizeAppearance } = require("./v07-themes.js");
 const noteUtils = require("./note-utils.js");
+const capsuleConflictGuard = require("./capsule-conflict-guard.js");
 
 function readPluginAppearance(plugin) {
   const s = (plugin && plugin.settings) || {};
@@ -41,7 +46,10 @@ function readPluginAppearance(plugin) {
 }
 
 const WIN_W = 476;
-const WIN_H = 608;
+// 窗口顶部保留 40px 不可见系统隔离带，在展开/拖拽/折叠全生命周期内均通过 OS SetWindowRgn 裁除 y=0..39，
+// 物理杜绝 Windows 11 Electron 35 失焦或置顶重绘时在窗口顶边漏出 22px 淡蓝/白色标题横条。
+const CAPSULE_TOP_GUARD_PX = 40;
+const WIN_H = 608 + CAPSULE_TOP_GUARD_PX;
 const PROCESS_POLL_MS = 4600;
 
 const DEFAULT_GAME_CAPSULE_SETTINGS = {
@@ -56,7 +64,8 @@ const DEFAULT_GAME_CAPSULE_SETTINGS = {
   dockRatioY: 0.42, // 0.08 ~ 0.88
   dockDisplayId: null,
   taskbarPolicy: "ask", // "ask" | "auto_hide" | "keep_system"
-  taskbarTempApplied: false
+  taskbarTempApplied: false,
+  dualHostPolicy: "desktop_first" // "desktop_first" | "obsidian_first" | "manual"
 };
 
 const IGNORED_HELPER_EXES = new Set([
@@ -117,7 +126,8 @@ function ensureGameCapsuleSettings(plugin) {
     dockDisplayId: raw.dockDisplayId !== undefined && raw.dockDisplayId !== null ? Number(raw.dockDisplayId) : null,
     taskbarPolicy:
       raw.taskbarPolicy === "auto_hide" || raw.taskbarPolicy === "keep_system" ? raw.taskbarPolicy : "ask",
-    taskbarTempApplied: Boolean(raw.taskbarTempApplied)
+    taskbarTempApplied: Boolean(raw.taskbarTempApplied),
+    dualHostPolicy: capsuleConflictGuard.normalizeDualHostPolicy(raw.dualHostPolicy)
   });
   return target;
 }
@@ -129,6 +139,13 @@ function getElectronRemote() {
     const remote = (electron && electron.remote) || tryRequireNode("@electron/remote");
     if (remote && remote.BrowserWindow && remote.screen) {
       return remote;
+    }
+    const bridge = getStandaloneHostBridge();
+    if (bridge && typeof bridge.getCapsuleRemoteShim === "function") {
+      const shim = bridge.getCapsuleRemoteShim();
+      if (shim && shim.BrowserWindow && shim.screen) {
+        return shim;
+      }
     }
   } catch (_) {}
   return null;
@@ -189,27 +206,65 @@ public static class BmTaskbarHelper {
 function runPowerShellHidden(scriptBody, timeoutMs = 4500) {
   return new Promise((resolve) => {
     if (typeof process === "undefined" || process.platform !== "win32") {
-      resolve({ ok: false, stdout: "" });
+      resolve({ ok: false, stdout: "", stderr: "non_windows" });
       return;
     }
     const cp = tryRequireNode("child_process");
+    const fsMod = tryRequireNode("fs");
+    const pathMod = tryRequireNode("path");
+    const osMod = tryRequireNode("os");
     if (!cp || typeof cp.execFile !== "function") {
-      resolve({ ok: false, stdout: "" });
+      resolve({ ok: false, stdout: "", stderr: "no_child_process" });
       return;
     }
+    const fullScript = `$ProgressPreference = 'SilentlyContinue'\n${scriptBody}`;
+    let tmpPs1 = "";
     try {
-      const fullScript = `$ProgressPreference = 'SilentlyContinue'\n${scriptBody}`;
-      const encoded = Buffer.from(fullScript, "utf16le").toString("base64");
+      let psArgs = null;
+      if (fsMod && pathMod && osMod) {
+        tmpPs1 = pathMod.join(
+          osMod.tmpdir(),
+          `bm-cap-ps-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.ps1`
+        );
+        fsMod.writeFileSync(tmpPs1, `\uFEFF${fullScript}`, "utf8");
+        psArgs = [
+          "-NoProfile",
+          "-NonInteractive",
+          "-WindowStyle",
+          "Hidden",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          tmpPs1
+        ];
+      } else {
+        const encoded = Buffer.from(fullScript, "utf16le").toString("base64");
+        psArgs = ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded];
+      }
       cp.execFile(
         "powershell.exe",
-        ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded],
+        psArgs,
         { encoding: "utf8", windowsHide: true, timeout: timeoutMs },
-        (err, stdout) => {
-          resolve({ ok: !err, stdout: String(stdout || "").trim() });
+        (err, stdout, stderr) => {
+          if (tmpPs1 && fsMod) {
+            try {
+              if (fsMod.existsSync(tmpPs1)) fsMod.unlinkSync(tmpPs1);
+            } catch (_) {}
+          }
+          resolve({
+            ok: !err,
+            stdout: String(stdout || "").trim(),
+            stderr: String(stderr || (err && err.message) || "").trim()
+          });
         }
       );
-    } catch (_) {
-      resolve({ ok: false, stdout: "" });
+    } catch (e) {
+      if (tmpPs1 && fsMod) {
+        try {
+          if (fsMod.existsSync(tmpPs1)) fsMod.unlinkSync(tmpPs1);
+        } catch (_) {}
+      }
+      resolve({ ok: false, stdout: "", stderr: String(e && e.message || e || "") });
     }
   });
 }
@@ -231,7 +286,44 @@ public static class BmGameWinHelper {
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+  [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
   [DllImport("user32.dll")] public static extern IntPtr SetProcessDpiAwarenessContext(IntPtr dpiContext);
+  [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hWnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
+
+  public static void StripCaptionAndEnsureTool(long capHwndVal) {
+    if (capHwndVal <= 0) return;
+    try {
+      IntPtr h = new IntPtr(capHwndVal);
+      bool changed = false;
+      int style = GetWindowLong(h, -16);
+      // Strip WS_CAPTION (0xC00000), WS_THICKFRAME (0x40000), WS_BORDER (0x800000),
+      // WS_DLGFRAME (0x400000), WS_SYSMENU (0x80000), WS_MINIMIZEBOX (0x20000), WS_MAXIMIZEBOX (0x10000)
+      int cleanStyle = style & ~(0x00C00000 | 0x00040000 | 0x00800000 | 0x00400000 | 0x00080000 | 0x00020000 | 0x00010000);
+      if (cleanStyle != style) {
+        SetWindowLong(h, -16, cleanStyle);
+        changed = true;
+      }
+      int exStyle = GetWindowLong(h, -20);
+      int cleanEx = (exStyle | 0x00000080) & ~0x00040000;
+      if (cleanEx != exStyle) {
+        SetWindowLong(h, -20, cleanEx);
+        changed = true;
+      }
+      try {
+        // 严禁设置 DWMWA_NCRENDERING_POLICY = DWMNCRP_DISABLED(1)：在 Windows 11 Electron 35 透明无框窗口上，
+        // 禁用 DWM 非客户区渲染会退回到经典 GDI 绘制，在 setFocusable(false) + setAlwaysOnTop 后画出 22px 浅蓝白渐变标题横条。
+        int noRound = 1; // DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_DONOTROUND = 1
+        DwmSetWindowAttribute(h, 33, ref noRound, 4);
+        int noBorder = unchecked((int)0xFFFFFFFE); // DWMWA_BORDER_COLOR = 34, DWMWA_COLOR_NONE
+        DwmSetWindowAttribute(h, 34, ref noBorder, 4);
+      } catch {}
+      if (changed) {
+        // SWP_NOSIZE(1) | SWP_NOMOVE(2) | SWP_NOZORDER(4) | SWP_NOACTIVATE(0x10) | SWP_FRAMECHANGED(0x20)
+        SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x0001u | 0x0002u | 0x0004u | 0x0010u | 0x0020u);
+      }
+    } catch {}
+  }
 
   public static string InspectAndRaise(long capHwndVal, string[] procNames) {
     try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch {}
@@ -276,6 +368,7 @@ public static class BmGameWinHelper {
 
     if (capHwndVal > 0) {
       try {
+        StripCaptionAndEnsureTool(capHwndVal);
         SetWindowPos(new IntPtr(capHwndVal), new IntPtr(-1), 0, 0, 0, 0, 0x0001u | 0x0002u | 0x0010u | 0x0040u);
       } catch {}
     }
@@ -705,10 +798,8 @@ function buildTrackableExeMap(plugin) {
       registerDirOrExe(rawPath);
     } else if (ext === ".lnk") {
       try {
-        if (electron?.shell && typeof electron.shell.readShortcutLink === "function") {
-          const info = electron.shell.readShortcutLink(rawPath);
-          if (info && info.target) registerDirOrExe(info.target);
-        }
+        const info = readShortcutLinkCrossPlatform(rawPath);
+        if (info && info.target) registerDirOrExe(info.target);
       } catch (_) {}
     } else if (ext === ".url") {
       try {
@@ -881,10 +972,36 @@ function getRuntime(plugin) {
       exeMap: null,
       exeSetByGame: null,
       taskbarSuppressedNow: false,
-      hostHtmlPath: ""
+      hostHtmlPath: "",
+      shapeShrinkTimer: null,
+      lastShapeKey: "",
+      lastShapeMode: "init",
+      lastShapeRects: [],
+      lastSanitizeAtMs: 0,
+      diagEvents: []
     };
   }
   return plugin._bmGameCapsuleRuntime;
+}
+
+const CAPSULE_DIAG_EVENT_MAX = 100;
+
+function recordCapsuleDiagEvent(plugin, type, detail = {}) {
+  try {
+    const rt = plugin ? getRuntime(plugin) : null;
+    if (!rt) return;
+    if (!Array.isArray(rt.diagEvents)) rt.diagEvents = [];
+    const now = Date.now();
+    rt.diagEvents.push({
+      ts: now,
+      iso: new Date(now).toISOString(),
+      type: String(type || "event"),
+      detail: detail && typeof detail === "object" ? detail : { value: detail }
+    });
+    if (rt.diagEvents.length > CAPSULE_DIAG_EVENT_MAX) {
+      rt.diagEvents.splice(0, rt.diagEvents.length - CAPSULE_DIAG_EVENT_MAX);
+    }
+  } catch (_) {}
 }
 
 function registerOpenJournalModalHook(plugin, gameId, hooks) {
@@ -954,12 +1071,13 @@ function resolveTargetDisplay(remote, cfg) {
 function computeDockedWindowRect(display, cfg) {
   const b = display.bounds;
   const w = Math.min(WIN_W, Math.max(340, b.width - 16));
-  const h = Math.min(WIN_H, Math.max(420, b.height - 24));
+  const h = Math.min(WIN_H, Math.max(420 + CAPSULE_TOP_GUARD_PX, b.height - 24));
   const x = cfg.dockSide === "left" ? b.x : b.x + b.width - w;
   const centerY = b.y + Math.round(b.height * clampNum(cfg.dockRatioY, 0.08, 0.88, 0.42));
-  const minY = b.y + 8;
-  const maxY = Math.max(minY, b.y + b.height - h - 8);
-  const y = Math.max(minY, Math.min(maxY, Math.round(centerY - h / 2)));
+  const visibleCenterOffset = CAPSULE_TOP_GUARD_PX + (h - CAPSULE_TOP_GUARD_PX) / 2;
+  const minY = b.y + 4;
+  const maxY = Math.max(minY, b.y + b.height - h - 4);
+  const y = Math.max(minY, Math.min(maxY, Math.round(centerY - visibleCenterOffset)));
   return { x, y, width: w, height: h };
 }
 
@@ -1270,6 +1388,7 @@ function buildCapsuleStatePayload(plugin, extra = {}) {
 function broadcastToCapsuleWindow(plugin, extra = {}) {
   const rt = plugin ? plugin._bmGameCapsuleRuntime : null;
   if (!rt || !rt.win || rt.win.isDestroyed()) return;
+  syncCapsuleWindowShape(plugin);
   const payload = buildCapsuleStatePayload(plugin, extra);
   if (!rt.winReady) {
     rt.pendingSyncPayload = payload;
@@ -1283,6 +1402,8 @@ function broadcastToCapsuleWindow(plugin, extra = {}) {
 /* ==================== 悬浮窗独立 HTML 构建器（6 主题定制 + 全链路丝滑动效） ==================== */
 
 function ensureCapsuleHostHtmlFile(plugin) {
+  const installedPage = getStandaloneHostBridge()?.capsuleHtml;
+  if (installedPage) return installedPage;
   const rt = getRuntime(plugin);
   const fsMod = tryRequireNode("fs");
   const pathMod = tryRequireNode("path");
@@ -1301,7 +1422,7 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<title>游戏侧边手札</title>
+<title></title>
 <style>
   :root {
     --cap-bg: rgba(250, 250, 252, 0.94);
@@ -1333,7 +1454,7 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
     --cap-accent-soft: rgba(116, 143, 252, 0.16);
     --cap-strip-bg: linear-gradient(180deg, rgba(46,52,68,0.92), rgba(28,32,44,0.90));
     --cap-strip-border: rgba(116, 143, 252, 0.48);
-    --cap-strip-core: #8ce99a;
+    --cap-strip-core: #b6c8d7;
     --cap-shadow: 0 20px 48px rgba(0, 0, 0, 0.55), 0 2px 12px rgba(0, 0, 0, 0.36);
   }
 
@@ -1471,10 +1592,10 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
     pointer-events: none;
   }
 
-  /* ── 侧边感应区与窄条/亮显胶囊母体 ── */
+  /* ── 侧边感应区与窄条/亮显胶囊母体（位于 40px 顶部 OS 隔离带之下居中） ── */
   .dock-zone {
     position: absolute;
-    top: 50%;
+    top: calc(40px + (100% - 40px) / 2);
     transform: translateY(-50%);
     min-width: calc(var(--cap-strip-w) + var(--cap-edge-gap) + 22px);
     height: calc(var(--cap-strip-h) + 38px);
@@ -1740,7 +1861,7 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
     padding: 0 14px;
     border-radius: 999px;
     background: var(--cap-bg);
-    border: 1.5px solid color-mix(in srgb, #2f9e44 60%, var(--cap-line));
+    border: 1.5px solid color-mix(in srgb, #526d7c 60%, var(--cap-line));
     box-shadow: var(--cap-shadow);
     color: var(--cap-ink);
     font-size: 12.5px;
@@ -1830,10 +1951,10 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
     flex-shrink: 0;
   }
 
-  /* ── 展开态：悬浮手札主面板（双模共用，严禁 backdrop-filter 保障视频硬件直通零撕裂） ── */
+  /* ── 展开态：悬浮手札主面板（双模共用，位于 40px OS 顶边裁剪线以下，严禁 backdrop-filter） ── */
   .journal-card {
     position: absolute;
-    top: 14px;
+    top: 48px;
     bottom: 14px;
     width: calc(100% - 22px);
     display: flex;
@@ -3071,45 +3192,70 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
     }
   });
 
-  /* ── 跨显示器拖拽与点击展开 ── */
+  /* ── 跨显示器拖拽与点击展开（仅超过 5px 拖拽阈值后才向宿主发送 drag-start，避免单击误锁 dragging 状态） ── */
+  let activeDragCancel = null;
   function attachDragAndClick(handleEl, onTap) {
+    let pointerDownActive = false;
+    let dragStarted = false;
+    let activePointerId = null;
+
+    const finish = (ev, allowTap) => {
+      if (!pointerDownActive) return;
+      pointerDownActive = false;
+      dragging = false;
+      document.body.classList.remove("is-dragging");
+      if (activePointerId !== null) {
+        try { handleEl.releasePointerCapture(activePointerId); } catch (_) {}
+        activePointerId = null;
+      }
+      if (activeDragCancel === abortDrag) activeDragCancel = null;
+      if (dragStarted) {
+        dragStarted = false;
+        dragMoved = false;
+        document.body.classList.add("is-snapping");
+        setTimeout(() => document.body.classList.remove("is-snapping"), 340);
+        send("drag-end");
+      } else if (allowTap && !dragMoved && typeof onTap === "function") {
+        onTap();
+      }
+      dragMoved = false;
+    };
+
+    const abortDrag = () => finish(null, false);
+
     handleEl.addEventListener("pointerdown", (ev) => {
       if (ev.button !== 0) return;
       if (ev.target.closest("button, input, select, textarea, .completion-bar")) return;
-      dragging = true;
+      pointerDownActive = true;
       dragMoved = false;
+      dragStarted = false;
+      activePointerId = ev.pointerId;
       dragStartScreen = { x: ev.screenX, y: ev.screenY };
-      handleEl.setPointerCapture(ev.pointerId);
-      send("drag-start");
+      activeDragCancel = abortDrag;
+      try { handleEl.setPointerCapture(ev.pointerId); } catch (_) {}
     });
     handleEl.addEventListener("pointermove", (ev) => {
-      if (!dragging) return;
+      if (!pointerDownActive) return;
       const dx = ev.screenX - dragStartScreen.x;
       const dy = ev.screenY - dragStartScreen.y;
       if (!dragMoved && Math.hypot(dx, dy) > 5) {
         dragMoved = true;
+        dragStarted = true;
+        dragging = true;
         document.body.classList.add("is-dragging");
+        send("drag-start");
       }
-      if (dragMoved) {
+      if (dragStarted) {
         send("drag-move");
       }
     });
-    const finish = (ev) => {
-      if (!dragging) return;
-      dragging = false;
-      document.body.classList.remove("is-dragging");
-      try { handleEl.releasePointerCapture(ev.pointerId); } catch (_) {}
-      if (dragMoved) {
-        document.body.classList.add("is-snapping");
-        setTimeout(() => document.body.classList.remove("is-snapping"), 340);
-        send("drag-end");
-      } else if (typeof onTap === "function") {
-        onTap();
-      }
-    };
-    handleEl.addEventListener("pointerup", finish);
-    handleEl.addEventListener("pointercancel", finish);
+    handleEl.addEventListener("pointerup", (ev) => finish(ev, true));
+    handleEl.addEventListener("pointercancel", (ev) => finish(ev, false));
+    handleEl.addEventListener("lostpointercapture", (ev) => finish(ev, false));
   }
+  window.addEventListener("blur", () => {
+    if (typeof activeDragCancel === "function") activeDragCancel();
+  });
 
   attachDragAndClick(dockZone, () => {
     if (dockZone.classList.contains("is-completion-prompt")) return;
@@ -4130,7 +4276,7 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
 
     document.body.classList.remove("is-retiring");
     document.body.dataset.mode = mode;
-    document.title = mode === "anime" ? "看番侧边手札" : "游戏侧边手札";
+    document.title = "";
     document.body.dataset.theme = app.theme || "follow";
     document.body.dataset.motionTier = app.motionLevel || "full";
     document.body.dataset.side = cap.dockSide === "left" ? "left" : "right";
@@ -4316,10 +4462,12 @@ async function persistCapsuleGameMutation(plugin, game) {
 
 function reassertCapsuleTopmost(rt) {
   if (!rt || !rt.win || rt.win.isDestroyed() || rt.retiring) return;
+  const isWin = typeof process !== "undefined" && process.platform === "win32";
   try {
     rt.win.setAlwaysOnTop(true, "screen-saver");
     if (typeof rt.win.moveTop === "function") rt.win.moveTop();
-    if (typeof rt.win.setVisibleOnAllWorkspaces === "function") {
+    // setVisibleOnAllWorkspaces 是 macOS/Linux 虚拟桌面语义；在 Windows 上每 2.2s 反复调用易触发 DWM 边框重绘
+    if (!isWin && typeof rt.win.setVisibleOnAllWorkspaces === "function") {
       rt.win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     }
   } catch (_) {}
@@ -4339,27 +4487,222 @@ function setHostMousePassThrough(rt, ignore) {
   } catch (_) {}
 }
 
-function markGreetingActive(rt, durationMs = 2300) {
+/**
+ * 纯函数计算侧边胶囊窗口在当前状态下的 OS 级原生裁剪区域（Win32 SetWindowRgn / Electron win.setShape）：
+ * - 折叠/静默/悬停/微光提示态均将窗口顶部区域（y=0..~220）彻底裁除在系统窗口区域之外，
+ *   从操作系统层物理杜绝 Windows 11 DWM / Electron 失焦幽灵标题栏（#46882 / #47440 / #47946）在看番画面中漏出纯色横条。
+ */
+function computeCapsuleWindowShapeRects(params = {}) {
+  const width = Math.max(120, Math.round(Number(params.width) || WIN_W));
+  const height = Math.max(200, Math.round(Number(params.height) || WIN_H));
+  const dockSide = params.dockSide === "left" ? "left" : "right";
+  const stripWidth = clampNum(params.stripWidth, 4, 14, DEFAULT_GAME_CAPSULE_SETTINGS.stripWidth);
+  const stripHeight = clampNum(params.stripHeight, 52, 148, DEFAULT_GAME_CAPSULE_SETTINGS.stripHeight);
+  const edgeMargin = clampNum(params.edgeMargin, 0, 28, DEFAULT_GAME_CAPSULE_SETTINGS.edgeMargin);
+  const topGuard = Math.max(
+    CAPSULE_TOP_GUARD_PX,
+    Math.min(Math.floor(height * 0.25), Math.round(Number(params.topGuardPx) || CAPSULE_TOP_GUARD_PX))
+  );
+
+  if (params.concealed) {
+    return {
+      mode: "concealed",
+      rank: 0,
+      rects: [{ x: 0, y: 0, width: 0, height: 0 }]
+    };
+  }
+
+  const visibleH = Math.max(120, height - topGuard);
+  const midY = topGuard + Math.round(visibleH / 2);
+  const clampRect = (x, y, w, h) => {
+    const rw = Math.max(1, Math.min(width, Math.round(w)));
+    const rh = Math.max(1, Math.min(height - topGuard, Math.round(h)));
+    const rx = Math.max(0, Math.min(width - rw, Math.round(x)));
+    const ry = Math.max(topGuard, Math.min(height - rh, Math.round(y)));
+    return { x: rx, y: ry, width: rw, height: rh };
+  };
+
+  // 全生命周期永远保持非空 OS 裁剪区域且 y >= topGuard（绝不调用 setShape([]) 裸露顶边 y=0..39）
+  if (params.expanded) {
+    return {
+      mode: params.dragging ? "dragging" : "expanded",
+      rank: 4,
+      rects: [{ x: 0, y: topGuard, width, height: Math.max(1, height - topGuard) }]
+    };
+  }
+
+  if (params.dragging) {
+    const rw = Math.min(width, Math.round(332 + edgeMargin));
+    const rh = Math.min(visibleH - 16, Math.max(156, Math.round(stripHeight + 78)));
+    const rx = dockSide === "left" ? 0 : width - rw;
+    const ry = Math.max(topGuard + 8, midY - Math.round(rh / 2));
+    return {
+      mode: "dragging",
+      rank: 4,
+      rects: [clampRect(rx, ry, rw, rh)]
+    };
+  }
+
+  if (params.completionPrompt || params.completionFlashText) {
+    const rw = Math.min(width, 472);
+    const rh = Math.min(visibleH - 16, Math.max(152, Math.round(stripHeight + 76)));
+    const rx = dockSide === "left" ? 0 : width - rw;
+    const ry = Math.max(topGuard + 8, midY - Math.round(rh / 2));
+    return {
+      mode: "completion",
+      rank: 3,
+      rects: [clampRect(rx, ry, rw, rh)]
+    };
+  }
+
+  if (params.hoverAwake || params.greetingActive) {
+    const rw = Math.min(width, Math.round(316 + edgeMargin));
+    const rh = Math.min(visibleH - 16, Math.max(140, Math.round(stripHeight + 68)));
+    const rx = dockSide === "left" ? 0 : width - rw;
+    const ry = Math.max(topGuard + 8, midY - Math.round(rh / 2));
+    return {
+      mode: "pill",
+      rank: 2,
+      rects: [clampRect(rx, ry, rw, rh)]
+    };
+  }
+
+  const rw = Math.min(width, Math.max(46, Math.round(stripWidth + edgeMargin + 32)));
+  const rh = Math.min(visibleH - 16, Math.max(142, Math.round(stripHeight + 58)));
+  const rx = dockSide === "left" ? 0 : width - rw;
+  const ry = Math.max(topGuard + 8, midY - Math.round(rh / 2));
+  return {
+    mode: "strip",
+    rank: 1,
+    rects: [clampRect(rx, ry, rw, rh)]
+  };
+}
+
+function applyCapsuleShapeNow(plugin, rt, shapePlan) {
+  if (!rt || !rt.win || rt.win.isDestroyed()) return;
+  if (typeof rt.win.setShape !== "function") return;
+  const key = `${shapePlan.mode}:${JSON.stringify(shapePlan.rects)}`;
+  if (rt.lastShapeKey === key) return;
+  rt.lastShapeKey = key;
+  rt.lastShapeMode = shapePlan.mode;
+  rt.lastShapeRects = shapePlan.rects;
+  try {
+    rt.win.setShape(shapePlan.rects);
+    recordCapsuleDiagEvent(plugin, "set-shape", {
+      mode: shapePlan.mode,
+      rects: shapePlan.rects
+    });
+  } catch (_) {}
+}
+
+function syncCapsuleWindowShape(plugin, opts = {}) {
+  const rt = plugin ? plugin._bmGameCapsuleRuntime : null;
+  if (!rt || !rt.win || rt.win.isDestroyed()) return;
+  if (typeof rt.win.setShape !== "function") return;
+
+  const cfg = ensureGameCapsuleSettings(plugin);
+  let width = WIN_W;
+  let height = WIN_H;
+  try {
+    const wb = opts.bounds || rt.win.getBounds();
+    if (wb && Number(wb.width) > 0 && Number(wb.height) > 0) {
+      width = wb.width;
+      height = wb.height;
+    }
+  } catch (_) {}
+
+  const plan = computeCapsuleWindowShapeRects({
+    width,
+    height,
+    dockSide: cfg.dockSide,
+    stripWidth: cfg.stripWidth,
+    stripHeight: cfg.stripHeight,
+    edgeMargin: cfg.edgeMargin,
+    expanded: Boolean(rt.expanded),
+    dragging: Boolean(rt.dragging),
+    concealed: Boolean(rt.concealed),
+    hoverAwake: Boolean(rt.hoverAwake),
+    greetingActive: Boolean(rt.greetingActive),
+    completionPrompt: Boolean(rt.completionPrompt),
+    completionFlashText: String(rt.completionFlashText || "").trim()
+  });
+
+  const key = `${plan.mode}:${JSON.stringify(plan.rects)}`;
+  if (rt.lastShapeKey === key) {
+    if (rt.shapeShrinkTimer) {
+      clearTimeout(rt.shapeShrinkTimer);
+      rt.shapeShrinkTimer = null;
+    }
+    return;
+  }
+
+  const rankOf = (m) => (m === "expanded" || m === "dragging" ? 4 : m === "completion" ? 3 : m === "pill" ? 2 : m === "strip" ? 1 : 0);
+  const prevRank = rt.lastShapeMode === "init" ? -1 : rankOf(rt.lastShapeMode);
+  const shrinking = !opts.immediate && prevRank > plan.rank && plan.mode !== "concealed";
+
+  if (rt.shapeShrinkTimer) {
+    clearTimeout(rt.shapeShrinkTimer);
+    rt.shapeShrinkTimer = null;
+  }
+
+  if (shrinking) {
+    // 等待 CSS 滑出/收拢动效（<=320ms）彻底结束后再收窄 OS 窗口区域，避免动画中途被硬裁
+    rt.shapeShrinkTimer = setTimeout(() => {
+      rt.shapeShrinkTimer = null;
+      syncCapsuleWindowShape(plugin, { immediate: true });
+    }, 360);
+    return;
+  }
+
+  applyCapsuleShapeNow(plugin, rt, plan);
+}
+
+function markGreetingActive(rt, durationMs = 2300, plugin = null) {
   if (!rt) return;
   rt.greetingActive = true;
+  if (plugin) syncCapsuleWindowShape(plugin, { immediate: true });
   if (rt.greetingClearTimer) clearTimeout(rt.greetingClearTimer);
   rt.greetingClearTimer = setTimeout(() => {
     rt.greetingActive = false;
     rt.greetingClearTimer = null;
+    if (plugin) syncCapsuleWindowShape(plugin);
   }, durationMs);
+}
+
+function parseNativeHwndBuffer(buf) {
+  if (!buf) return 0;
+  try {
+    if (typeof Buffer !== "undefined" && Buffer.isBuffer(buf)) {
+      if (buf.length >= 8 && typeof buf.readBigUInt64LE === "function") {
+        return Number(buf.readBigUInt64LE(0));
+      }
+      if (buf.length >= 4 && typeof buf.readUInt32LE === "function") {
+        return Number(buf.readUInt32LE(0));
+      }
+    }
+    // Electron 35+ ipcRenderer.sendSync 会把 Buffer 结构化克隆为普通 Uint8Array，必须兼容 DataView 解析
+    if (ArrayBuffer.isView(buf) && buf.byteLength >= 4) {
+      const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+      if (buf.byteLength >= 8 && typeof dv.getBigUint64 === "function") {
+        return Number(dv.getBigUint64(0, true));
+      }
+      return Number(dv.getUint32(0, true));
+    }
+    if (buf instanceof ArrayBuffer && buf.byteLength >= 4) {
+      const dv = new DataView(buf);
+      if (buf.byteLength >= 8 && typeof dv.getBigUint64 === "function") {
+        return Number(dv.getBigUint64(0, true));
+      }
+      return Number(dv.getUint32(0, true));
+    }
+  } catch (_) {}
+  return 0;
 }
 
 function readNativeHwndValue(win) {
   if (!win || win.isDestroyed() || typeof win.getNativeWindowHandle !== "function") return 0;
   try {
-    const buf = win.getNativeWindowHandle();
-    if (!buf || !buf.length) return 0;
-    if (buf.length >= 8 && typeof buf.readBigUInt64LE === "function") {
-      return Number(buf.readBigUInt64LE(0));
-    }
-    if (buf.length >= 4 && typeof buf.readUInt32LE === "function") {
-      return Number(buf.readUInt32LE(0));
-    }
+    return parseNativeHwndBuffer(win.getNativeWindowHandle());
   } catch (_) {}
   return 0;
 }
@@ -4423,7 +4766,7 @@ async function locateGameWindowAndAssertTop(plugin, game) {
         const cfg = ensureGameCapsuleSettings(plugin);
         const nextRect = computeDockedWindowRect(gameDisp, cfg);
         rt.win.setBounds(nextRect);
-        markGreetingActive(rt, 2400);
+        markGreetingActive(rt, 2400, plugin);
         broadcastToCapsuleWindow(plugin, {
           greetOnArrive: true,
           greetingText: "已跟随至游戏屏幕边缘"
@@ -4490,8 +4833,15 @@ function startOverlayWatchers(plugin) {
     }
 
     if (rt.dragging) {
-      setHostMousePassThrough(rt, false);
-      return;
+      // 安全看门狗：若因外部焦点抢占或跨屏丢捕获导致 drag-end 未送达，超过 1.5s 无 drag-move 自动解锁并恢复裁剪区域
+      if (now - (Number(rt.lastDragMoveAtMs) || 0) > 1500) {
+        rt.dragging = false;
+        recordCapsuleDiagEvent(plugin, "drag-watchdog-reset", { expanded: Boolean(rt.expanded) });
+        syncCapsuleWindowShape(plugin, { immediate: true });
+      } else {
+        setHostMousePassThrough(rt, false);
+        return;
+      }
     }
 
     const remote = getElectronRemote();
@@ -4511,13 +4861,13 @@ function startOverlayWatchers(plugin) {
       const hitCard =
         cur.x >= wb.x + 4 &&
         cur.x <= wb.x + wb.width - 4 &&
-        cur.y >= wb.y + 8 &&
+        cur.y >= wb.y + CAPSULE_TOP_GUARD_PX + 4 &&
         cur.y <= wb.y + wb.height - 8;
       setHostMousePassThrough(rt, !hitCard);
       return;
     }
 
-    const midY = wb.y + wb.height / 2;
+    const midY = wb.y + CAPSULE_TOP_GUARD_PX + (wb.height - CAPSULE_TOP_GUARD_PX) / 2;
     const compShowing = Boolean(rt.completionPrompt || rt.completionFlashText);
     const pillShowing = Boolean(rt.hoverAwake || rt.greetingActive);
     const zoneW = compShowing
@@ -4540,9 +4890,12 @@ function startOverlayWatchers(plugin) {
     setHostMousePassThrough(rt, !near);
     if (rt.hoverAwake !== near) {
       rt.hoverAwake = near;
+      syncCapsuleWindowShape(plugin, { bounds: wb, immediate: near });
       try {
         rt.win.webContents.send("bm-host-hover", { awake: near });
       } catch (_) {}
+    } else if (!rt.shapeShrinkTimer) {
+      syncCapsuleWindowShape(plugin, { bounds: wb });
     }
   }, 90);
 }
@@ -4556,6 +4909,10 @@ function stopOverlayWatchers(rt) {
   if (rt.greetingClearTimer) {
     clearTimeout(rt.greetingClearTimer);
     rt.greetingClearTimer = null;
+  }
+  if (rt.shapeShrinkTimer) {
+    clearTimeout(rt.shapeShrinkTimer);
+    rt.shapeShrinkTimer = null;
   }
   if (rt.completionPromptTimer) {
     clearTimeout(rt.completionPromptTimer);
@@ -4649,7 +5006,9 @@ function handleCapsuleIpcMessage(plugin, msg) {
   }
 
   if (msg.type === "set-expanded") {
+    rt.dragging = false;
     rt.expanded = Boolean(msg.expanded);
+    syncCapsuleWindowShape(plugin, { immediate: rt.expanded });
     if (!rt.expanded && rt.win && !rt.win.isDestroyed()) {
       rt.focusOwnedNow = false;
       try {
@@ -4697,8 +5056,10 @@ function handleCapsuleIpcMessage(plugin, msg) {
   }
 
   if (msg.type === "anime-space-resume-collapse") {
+    rt.dragging = false;
     rt.expanded = false;
     rt.focusOwnedNow = false;
+    syncCapsuleWindowShape(plugin);
     if (rt.win && !rt.win.isDestroyed()) {
       try {
         rt.win.blur();
@@ -5153,8 +5514,10 @@ function handleCapsuleIpcMessage(plugin, msg) {
     if (src === "preview" || src === "studio") {
       retireCapsuleWindowSmoothly(plugin);
     } else if (rt.win && !rt.win.isDestroyed()) {
+      rt.dragging = false;
       rt.expanded = false;
       rt.focusOwnedNow = false;
+      syncCapsuleWindowShape(plugin, { immediate: true });
       try {
         rt.win.blur();
         rt.win.setFocusable(false);
@@ -5184,6 +5547,8 @@ function handleCapsuleIpcMessage(plugin, msg) {
       rt.snapAnimTimer = null;
     }
     rt.dragging = true;
+    rt.lastDragMoveAtMs = Date.now();
+    syncCapsuleWindowShape(plugin, { immediate: true });
     setHostMousePassThrough(rt, false);
     rt.dragBaseCursor = remote.screen.getCursorScreenPoint();
     rt.dragBaseWinPos = rt.win.getPosition();
@@ -5192,6 +5557,7 @@ function handleCapsuleIpcMessage(plugin, msg) {
 
   if (msg.type === "drag-move") {
     if (!rt.win || rt.win.isDestroyed() || !rt.dragBaseCursor || !rt.dragBaseWinPos) return;
+    rt.lastDragMoveAtMs = Date.now();
     const cur = remote.screen.getCursorScreenPoint();
     const nx = rt.dragBaseWinPos[0] + (cur.x - rt.dragBaseCursor.x);
     const ny = rt.dragBaseWinPos[1] + (cur.y - rt.dragBaseCursor.y);
@@ -5210,7 +5576,7 @@ function handleCapsuleIpcMessage(plugin, msg) {
     const b = disp.bounds;
     const [, curWinY] = rt.win.getPosition();
     const winBounds = rt.win.getBounds();
-    const midY = curWinY + winBounds.height / 2;
+    const midY = curWinY + CAPSULE_TOP_GUARD_PX + (winBounds.height - CAPSULE_TOP_GUARD_PX) / 2;
 
     cfg.dockDisplayId = disp.id;
     cfg.dockSide = cur.x < b.x + b.width / 2 ? "left" : "right";
@@ -5218,8 +5584,10 @@ function handleCapsuleIpcMessage(plugin, msg) {
     plugin.saveSettings().catch(() => {});
 
     const targetRect = computeDockedWindowRect(disp, cfg);
+    syncCapsuleWindowShape(plugin, { bounds: targetRect, immediate: true });
     broadcastToCapsuleWindow(plugin);
     animateWindowToPosition(rt, targetRect.x, targetRect.y, 290, () => {
+      syncCapsuleWindowShape(plugin, { bounds: targetRect, immediate: true });
       reassertCapsuleTopmost(rt);
     });
     return;
@@ -5253,10 +5621,7 @@ function handleCapsuleIpcMessage(plugin, msg) {
   }
 
   if (msg.type === "open-external" && msg.url) {
-    try {
-      const electron = tryRequireNode("electron");
-      if (electron?.shell?.openExternal) electron.shell.openExternal(msg.url);
-    } catch (_) {}
+    openExternalUriCrossPlatform(msg.url);
     return;
   }
 
@@ -5399,11 +5764,330 @@ function handleCapsuleIpcMessage(plugin, msg) {
   }
 }
 
+function sanitizeCapsuleWin32Style(win, plugin = null, opts = {}) {
+  if (typeof process === "undefined" || process.platform !== "win32") return;
+  const rt = plugin ? plugin._bmGameCapsuleRuntime : null;
+  const now = Date.now();
+  if (!opts.force && rt && rt.lastSanitizeAtMs && now - rt.lastSanitizeAtMs < 1200) return;
+  const capHwnd = readNativeHwndValue(win);
+  if (!capHwnd) {
+    if (plugin) recordCapsuleDiagEvent(plugin, "win32-sanitize-skip", { reason: "hwnd_zero" });
+    return;
+  }
+  if (rt) rt.lastSanitizeAtMs = now;
+  if (plugin) {
+    recordCapsuleDiagEvent(plugin, "win32-sanitize", {
+      hwnd: capHwnd,
+      reason: opts.reason || "mount"
+    });
+  }
+  runPowerShellHidden(`${WIN32_GAME_WIN_PS}\n[BmGameWinHelper]::StripCaptionAndEnsureTool(${capHwnd})`, 6500)
+    .then((res) => {
+      if (plugin) {
+        recordCapsuleDiagEvent(plugin, "win32-sanitize-done", {
+          hwnd: capHwnd,
+          ok: Boolean(res && res.ok),
+          err: res && !res.ok ? String(res.stderr || "").slice(0, 180) : ""
+        });
+      }
+    })
+    .catch(() => {});
+}
+
+function getCapsuleDiagnosticsSnapshot(plugin) {
+  const rt = plugin ? plugin._bmGameCapsuleRuntime : null;
+  const cfg = ensureGameCapsuleSettings(plugin);
+  const winAlive = Boolean(rt && rt.win && !rt.win.isDestroyed());
+  let bounds = null;
+  let hwnd = 0;
+  if (winAlive) {
+    try {
+      bounds = rt.win.getBounds();
+    } catch (_) {}
+    hwnd = readNativeHwndValue(rt.win);
+  }
+  const dualStatus = capsuleConflictGuard.inspectDualHostStatus(plugin);
+  return {
+    supported: isDesktopCapsuleSupported(),
+    hostKind: isStandaloneDesktop() ? "desktop" : "obsidian",
+    mounted: winAlive,
+    hwnd,
+    bounds,
+    winReady: Boolean(rt?.winReady),
+    mode: rt?.mode || "game",
+    activeSource: rt?.activeSource || "",
+    activeGameId: rt?.activeGameId || null,
+    activeAnime: rt?.activeAnime
+      ? {
+          animeKey: rt.activeAnime.animeKey || "",
+          title: rt.activeAnime.item?.name || "",
+          episode: rt.activeAnime.episode || 0,
+          playerKind: rt.activeAnime.playerKind || "",
+          precision: rt.activeAnime.precision || "",
+          playState: rt.activeAnime.playState || "",
+          playerHwnd: rt.activeAnime.hwnd || 0
+        }
+      : null,
+    expanded: Boolean(rt?.expanded),
+    concealed: Boolean(rt?.concealed),
+    retiring: Boolean(rt?.retiring),
+    dragging: Boolean(rt?.dragging),
+    hoverAwake: Boolean(rt?.hoverAwake),
+    greetingActive: Boolean(rt?.greetingActive),
+    focusOwnedNow: Boolean(rt?.focusOwnedNow),
+    hostPassThrough: Boolean(rt?.hostPassThrough),
+    hasCompletionPrompt: Boolean(rt?.completionPrompt),
+    completionFlashText: String(rt?.completionFlashText || ""),
+    shapeMode: rt?.lastShapeMode || "none",
+    shapeRects: Array.isArray(rt?.lastShapeRects) ? rt.lastShapeRects : [],
+    settings: Object.assign({}, cfg),
+    dualHost: dualStatus,
+    recentEvents: Array.isArray(rt?.diagEvents) ? rt.diagEvents.slice(-80) : []
+  };
+}
+
+function forceResetCapsuleWindow(plugin, opts = {}) {
+  const rt = plugin ? plugin._bmGameCapsuleRuntime : null;
+  const wasMounted = Boolean(rt && rt.win && !rt.win.isDestroyed());
+  if (plugin) {
+    recordCapsuleDiagEvent(plugin, "force-reset", {
+      wasMounted,
+      reason: opts.reason || "manual_emergency_reset"
+    });
+  }
+  if (rt) {
+    rt.dismissedAnimeSession = false;
+    if (rt.dismissedGameIds instanceof Set) rt.dismissedGameIds.clear();
+  }
+  destroyCapsuleWindow(plugin);
+  if (opts.showNotice !== false && Notice) {
+    new Notice(
+      wasMounted
+        ? "已强制销毁并重置侧边手札浮窗（下次播放或点击预览时将按防漏条规则重新挂载）。"
+        : "当前本窗口未挂载侧边手札浮窗（已顺手清理残留租约状态）。",
+      4200
+    );
+  }
+  return { ok: true, wasMounted };
+}
+
+function removeConflictBannerDom() {
+  if (typeof document === "undefined") return;
+  document.querySelectorAll(".bm-dual-host-conflict-banner").forEach((el) => {
+    try {
+      el.remove();
+    } catch (_) {}
+  });
+}
+
+function dismissCapsuleConflictBanner(plugin) {
+  const rt = plugin ? plugin._bmGameCapsuleRuntime : null;
+  if (rt) {
+    rt.conflictBannerDismissedAt = Date.now();
+  }
+  removeConflictBannerDom();
+}
+
+function getCapsuleConflictState(plugin) {
+  const rt = plugin ? plugin._bmGameCapsuleRuntime : null;
+  return (rt && rt.conflictState) || null;
+}
+
+function inspectDualHostCapsuleStatus(plugin) {
+  return capsuleConflictGuard.inspectDualHostStatus(plugin);
+}
+
+function renderDualHostConflictBanner(plugin, conflict) {
+  if (typeof document === "undefined" || !conflict) return;
+  const rt = getRuntime(plugin);
+  removeConflictBannerDom();
+
+  const hostMount =
+    document.querySelector(".bm-desktop-stage-host") ||
+    document.querySelector(".curator-desk-root") ||
+    document.body;
+  if (!hostMount) return;
+
+  const banner = document.createElement("div");
+  banner.className = "bm-dual-host-conflict-banner";
+  banner.dataset.ui = "capsule-dual-host-conflict";
+  banner.style.cssText =
+    "position:fixed;right:20px;bottom:20px;z-index:99992;max-width:440px;padding:14px 16px;border-radius:12px;" +
+    "background:var(--background-primary,#fbfaf7);color:var(--text-normal,#1f2329);" +
+    "border:1px solid rgba(196,122,44,0.42);box-shadow:0 14px 36px rgba(15,20,30,0.22);" +
+    "font-family:var(--font-interface,system-ui,'Microsoft YaHei UI',sans-serif);font-size:12.5px;line-height:1.55;";
+
+  const title = document.createElement("div");
+  title.style.cssText = "font-weight:700;font-size:13.5px;margin-bottom:6px;color:#b45309;";
+  title.textContent = "检测到双端侧边手札浮窗同时开启";
+  banner.appendChild(title);
+
+  const desc = document.createElement("div");
+  desc.style.cssText = "margin-bottom:6px;color:var(--text-normal,#262a33);";
+  desc.textContent = conflict.summary || "检测到桌面端与 Obsidian 插件版同时运行浮窗，已自动礼让防重叠。";
+  banner.appendChild(desc);
+
+  const hint = document.createElement("div");
+  hint.style.cssText = "margin-bottom:10px;font-size:11.5px;color:var(--text-muted,#667085);";
+  hint.textContent = conflict.solutionHint || "";
+  banner.appendChild(hint);
+
+  const actions = document.createElement("div");
+  actions.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;";
+
+  const keepBtn = document.createElement("button");
+  keepBtn.type = "button";
+  keepBtn.textContent = `保持由${conflict.ownerHostLabel || "另一端"}显示`;
+  keepBtn.style.cssText =
+    "padding:5px 10px;border-radius:7px;border:1px solid var(--background-modifier-border,#d0d5dd);" +
+    "background:var(--background-secondary,#f2f4f7);color:var(--text-normal,#1f2329);cursor:pointer;font-size:12px;";
+  keepBtn.onclick = () => dismissCapsuleConflictBanner(plugin);
+
+  const takeoverBtn = document.createElement("button");
+  takeoverBtn.type = "button";
+  takeoverBtn.textContent = "改由当前窗口接管";
+  takeoverBtn.style.cssText =
+    "padding:5px 11px;border-radius:7px;border:1px solid #b45309;background:#b45309;color:#ffffff;cursor:pointer;font-size:12px;font-weight:600;";
+  takeoverBtn.onclick = () => {
+    forceTakeoverCapsuleOwnership(plugin);
+  };
+
+  const disableHereBtn = document.createElement("button");
+  disableHereBtn.type = "button";
+  disableHereBtn.textContent = "关闭本端浮窗";
+  disableHereBtn.style.cssText =
+    "padding:5px 10px;border-radius:7px;border:1px solid var(--background-modifier-border,#d0d5dd);" +
+    "background:transparent;color:var(--text-muted,#667085);cursor:pointer;font-size:12px;";
+  disableHereBtn.onclick = async () => {
+    try {
+      const cfg = ensureGameCapsuleSettings(plugin);
+      cfg.enabled = false;
+      try {
+        const companion = require("./media-companion-core.js");
+        const acfg = companion.ensureAnimeCompanionSettings(plugin);
+        acfg.enabled = false;
+      } catch (_) {}
+      await plugin.saveSettings?.();
+      destroyCapsuleWindow(plugin);
+      dismissCapsuleConflictBanner(plugin);
+      if (Notice) {
+        new Notice(`已关闭【${conflict.myHostLabel}】的侧边手札浮窗，后续统一由另一端显示。`, 4500);
+      }
+    } catch (_) {}
+  };
+
+  actions.appendChild(keepBtn);
+  actions.appendChild(takeoverBtn);
+  actions.appendChild(disableHereBtn);
+  banner.appendChild(actions);
+
+  hostMount.appendChild(banner);
+  rt.lastConflictNoticeAt = Date.now();
+}
+
+function handleDualHostConflictDetected(plugin, conflict, opts = {}) {
+  if (!plugin || !conflict) return;
+  const rt = getRuntime(plugin);
+  rt.conflictState = conflict;
+  const now = Date.now();
+  const shouldAnnounce =
+    Boolean(opts.forceAnnounce) ||
+    !rt.lastConflictNoticeAt ||
+    now - rt.lastConflictNoticeAt > 5 * 60 * 1000;
+  if (shouldAnnounce) {
+    rt.lastConflictNoticeAt = now;
+    if (Notice) {
+      new Notice(`${conflict.summary}（可在窗口右下角卡片或设置中一键切换接管）`, 6500);
+    }
+    renderDualHostConflictBanner(plugin, conflict);
+  }
+}
+
+function startLeaseHeartbeat(plugin) {
+  const rt = getRuntime(plugin);
+  if (rt.leaseTimer) {
+    clearInterval(rt.leaseTimer);
+    rt.leaseTimer = null;
+  }
+  rt.leaseTimer = setInterval(() => {
+    if (!rt.win || rt.win.isDestroyed() || rt.retiring) {
+      clearInterval(rt.leaseTimer);
+      rt.leaseTimer = null;
+      return;
+    }
+    const cfg = ensureGameCapsuleSettings(plugin);
+    const res = capsuleConflictGuard.renewCapsuleLease(plugin, {
+      mode: rt.mode || "game",
+      dockSide: cfg.dockSide,
+      policy: cfg.dualHostPolicy
+    });
+    if (!res.stillOwned && res.conflict) {
+      rt.lastMountAttemptOpts = {
+        mode: rt.mode || "game",
+        gameId: rt.activeGameId,
+        source: rt.activeSource,
+        expanded: false
+      };
+      destroyCapsuleWindow(plugin, { preserveConflictState: true, skipLeaseRelease: true });
+      handleDualHostConflictDetected(plugin, res.conflict, { forceAnnounce: true });
+    }
+  }, capsuleConflictGuard.HEARTBEAT_INTERVAL_MS);
+}
+
+function forceTakeoverCapsuleOwnership(plugin) {
+  if (!plugin) return false;
+  const rt = getRuntime(plugin);
+  const lastOpts = Object.assign({}, rt.lastMountAttemptOpts || { mode: rt.mode || "game" }, {
+    forceTakeover: true,
+    greet: true,
+    greetingText: "已切换至当前窗口显示"
+  });
+  dismissCapsuleConflictBanner(plugin);
+  const win = ensureCapsuleWindowMounted(plugin, lastOpts);
+  if (win && Notice) {
+    const id = capsuleConflictGuard.getHostIdentity(plugin);
+    new Notice(`已切换为由【${id.hostLabel}】统一显示侧边手札浮窗，另一端将在数秒内自动礼让收起。`, 4500);
+  }
+  return Boolean(win);
+}
+
 function ensureCapsuleWindowMounted(plugin, opts = {}) {
   const remote = getElectronRemote();
   if (!remote) return null;
   const rt = getRuntime(plugin);
   const cfg = ensureGameCapsuleSettings(plugin);
+
+  rt.lastMountAttemptOpts = {
+    mode: opts.mode || rt.mode || "game",
+    gameId: opts.gameId || rt.activeGameId || null,
+    source: opts.source || rt.activeSource || "",
+    expanded: Boolean(opts.expanded),
+    concealed: Boolean(opts.concealed)
+  };
+
+  // Phase A：双端悬浮窗冲突检测与防重叠租约校验
+  const leaseRes = capsuleConflictGuard.tryAcquireCapsuleLease(plugin, {
+    mode: opts.mode || rt.mode || "game",
+    dockSide: cfg.dockSide,
+    policy: cfg.dualHostPolicy,
+    forceTakeover: Boolean(opts.forceTakeover || opts.source === "preview")
+  });
+  if (!leaseRes.acquired) {
+    if (rt.win && !rt.win.isDestroyed()) {
+      destroyCapsuleWindow(plugin, { preserveConflictState: true, skipLeaseRelease: true });
+    }
+    handleDualHostConflictDetected(plugin, leaseRes.conflict, {
+      forceAnnounce: Boolean(opts.force || opts.source === "internal")
+    });
+    return null;
+  }
+  if (leaseRes.conflict && leaseRes.conflict.resolution === "took_over") {
+    rt.conflictState = leaseRes.conflict;
+    removeConflictBannerDom();
+  } else if (!leaseRes.conflict) {
+    rt.conflictState = null;
+    removeConflictBannerDom();
+  }
 
   if (rt.retireTimer) {
     clearTimeout(rt.retireTimer);
@@ -5421,7 +6105,7 @@ function ensureCapsuleWindowMounted(plugin, opts = {}) {
   if (opts.source) rt.activeSource = opts.source;
   if (typeof opts.expanded === "boolean") rt.expanded = opts.expanded;
   if (opts.greet && !opts.concealed) {
-    markGreetingActive(rt, 2400);
+    markGreetingActive(rt, 2400, plugin);
   }
 
   const disp = resolveTargetDisplay(remote, cfg);
@@ -5430,9 +6114,18 @@ function ensureCapsuleWindowMounted(plugin, opts = {}) {
   if (rt.win && !rt.win.isDestroyed()) {
     try {
       rt.win.setPosition(rect.x, rect.y);
+      syncCapsuleWindowShape(plugin, { bounds: rect, immediate: true });
       reassertCapsuleTopmost(rt);
     } catch (_) {}
     startOverlayWatchers(plugin);
+    startLeaseHeartbeat(plugin);
+    recordCapsuleDiagEvent(plugin, "remount", {
+      mode: rt.mode,
+      source: rt.activeSource,
+      rect,
+      expanded: rt.expanded,
+      concealed: rt.concealed
+    });
     broadcastToCapsuleWindow(plugin, {
       concealed: rt.concealed,
       greetOnArrive: Boolean(opts.greet && !rt.concealed),
@@ -5448,16 +6141,25 @@ function ensureCapsuleWindowMounted(plugin, opts = {}) {
   rt.hostPassThrough = true;
   rt.hoverAwake = false;
   rt.focusOwnedNow = false;
+  rt.lastShapeKey = "";
+  rt.lastShapeMode = "init";
+  rt.lastShapeRects = [];
+  rt.lastSanitizeAtMs = 0;
 
+  const isWinPlatform = typeof process !== "undefined" && process.platform === "win32";
   const win = new remote.BrowserWindow({
     x: rect.x,
     y: rect.y,
     width: rect.width,
     height: rect.height,
     useContentSize: true,
+    title: "",
     frame: false,
     transparent: true,
+    thickFrame: false,
+    roundedCorners: false,
     backgroundColor: "#00000000",
+    ...(isWinPlatform ? { backgroundMaterial: "none" } : {}),
     hasShadow: false,
     resizable: false,
     movable: false,
@@ -5466,7 +6168,7 @@ function ensureCapsuleWindowMounted(plugin, opts = {}) {
     fullscreenable: false,
     skipTaskbar: true,
     focusable: false,
-    type: "toolbar",
+    ...(isWinPlatform ? {} : { type: "toolbar" }),
     alwaysOnTop: true,
     show: false,
     webPreferences: {
@@ -5477,8 +6179,41 @@ function ensureCapsuleWindowMounted(plugin, opts = {}) {
       spellcheck: false
     }
   });
+  try {
+    if (typeof win.setMenuBarVisibility === "function") win.setMenuBarVisibility(false);
+    if (typeof win.setAutoHideMenuBar === "function") win.setAutoHideMenuBar(true);
+    if (typeof win.setTitle === "function") win.setTitle("");
+    if (typeof win.on === "function") {
+      win.on("page-title-updated", (e) => {
+        if (e && typeof e.preventDefault === "function") e.preventDefault();
+      });
+      win.on("blur", () => {
+        if (rt.dragging && Date.now() - (Number(rt.lastDragMoveAtMs) || 0) > 250) {
+          rt.dragging = false;
+        }
+        recordCapsuleDiagEvent(plugin, "win-blur", { expanded: Boolean(rt.expanded), dragging: Boolean(rt.dragging) });
+        if (!win.isDestroyed()) {
+          syncCapsuleWindowShape(plugin, { immediate: true });
+          sanitizeCapsuleWin32Style(win, plugin, { reason: "blur" });
+        }
+      });
+      win.on("show", () => {
+        recordCapsuleDiagEvent(plugin, "win-show", { expanded: Boolean(rt.expanded) });
+      });
+    }
+  } catch (_) {}
 
   rt.win = win;
+  recordCapsuleDiagEvent(plugin, "mount", {
+    mode: rt.mode,
+    source: rt.activeSource,
+    hwnd: readNativeHwndValue(win),
+    rect,
+    displayId: disp?.id ?? null,
+    displayScale: disp?.scaleFactor ?? 1,
+    expanded: rt.expanded,
+    concealed: rt.concealed
+  });
   rt.pendingSyncPayload = buildCapsuleStatePayload(plugin, {
     concealed: rt.concealed,
     greetOnArrive: Boolean(opts.greet && !rt.concealed),
@@ -5493,7 +6228,11 @@ function ensureCapsuleWindowMounted(plugin, opts = {}) {
 
   win.once("ready-to-show", () => {
     if (win.isDestroyed()) return;
+    recordCapsuleDiagEvent(plugin, "ready-to-show", { hwnd: readNativeHwndValue(win) });
     try {
+      // 在首次 showInactive 前即完成 OS 级区域裁剪与 Win32/DWM 非客户区清零，彻底封堵第 0 帧标题栏漏出
+      syncCapsuleWindowShape(plugin, { bounds: rect, immediate: true });
+      sanitizeCapsuleWin32Style(win, plugin, { force: true, reason: "ready-to-show" });
       reassertCapsuleTopmost(rt);
       win.setIgnoreMouseEvents(true, { forward: true });
       win.showInactive();
@@ -5504,16 +6243,26 @@ function ensureCapsuleWindowMounted(plugin, opts = {}) {
       } catch (_2) {}
     }
     startOverlayWatchers(plugin);
+    startLeaseHeartbeat(plugin);
   });
 
   win.on("closed", () => {
     if (rt.win === win) {
+      recordCapsuleDiagEvent(plugin, "win-closed", {});
       stopOverlayWatchers(rt);
+      if (rt.leaseTimer) {
+        clearInterval(rt.leaseTimer);
+        rt.leaseTimer = null;
+      }
+      capsuleConflictGuard.releaseCapsuleLease(plugin);
       rt.win = null;
       rt.winReady = false;
       rt.expanded = false;
       rt.focusOwnedNow = false;
       rt.dragging = false;
+      rt.lastShapeKey = "";
+      rt.lastShapeMode = "none";
+      rt.lastShapeRects = [];
       restoreTempTaskbarAutoHide(plugin);
     }
   });
@@ -5522,12 +6271,22 @@ function ensureCapsuleWindowMounted(plugin, opts = {}) {
   return win;
 }
 
-function destroyCapsuleWindow(plugin) {
+function destroyCapsuleWindow(plugin, opts = {}) {
   const rt = plugin ? plugin._bmGameCapsuleRuntime : null;
   if (!rt) return;
+  if (rt.win) {
+    recordCapsuleDiagEvent(plugin, "destroy", {
+      hwnd: readNativeHwndValue(rt.win),
+      skipLeaseRelease: Boolean(opts.skipLeaseRelease)
+    });
+  }
   if (rt.retireTimer) {
     clearTimeout(rt.retireTimer);
     rt.retireTimer = null;
+  }
+  if (rt.leaseTimer) {
+    clearInterval(rt.leaseTimer);
+    rt.leaseTimer = null;
   }
   stopOverlayWatchers(rt);
   if (rt.snapAnimTimer) {
@@ -5539,6 +6298,13 @@ function destroyCapsuleWindow(plugin) {
       rt.win.destroy();
     } catch (_) {}
   }
+  if (!opts.skipLeaseRelease) {
+    capsuleConflictGuard.releaseCapsuleLease(plugin);
+  }
+  if (!opts.preserveConflictState) {
+    rt.conflictState = null;
+    removeConflictBannerDom();
+  }
   rt.win = null;
   rt.winReady = false;
   rt.concealed = false;
@@ -5548,6 +6314,9 @@ function destroyCapsuleWindow(plugin) {
   rt.dragging = false;
   rt.hoverAwake = false;
   rt.activeSource = "";
+  rt.lastShapeKey = "";
+  rt.lastShapeMode = "none";
+  rt.lastShapeRects = [];
   restoreTempTaskbarAutoHide(plugin);
 }
 
@@ -5642,7 +6411,7 @@ function activateGameSideCapsule(plugin, game, opts = {}) {
     schedulePostLaunchWindowChecks(plugin, game);
     openModalHook.collapseToEdge(cfg.dockSide, cfg.dockRatioY, () => {
       rt.concealed = false;
-      markGreetingActive(rt, 2500);
+      markGreetingActive(rt, 2500, plugin);
       reassertCapsuleTopmost(rt);
       broadcastToCapsuleWindow(plugin, {
         concealed: false,
@@ -5835,7 +6604,7 @@ function deactivateAnimeSideCapsule(plugin, animeKey = null) {
 
 async function openAnimeCapsulePreview(plugin, opts = {}) {
   if (!isDesktopCapsuleSupported()) {
-    if (Notice) new Notice("桌面侧边手札胶囊仅在桌面端 Obsidian 中可用。");
+    if (Notice) new Notice(isStandaloneDesktop() ? "桌面侧边手札胶囊仅在桌面端可用。" : "桌面侧边手札胶囊仅在桌面端 Obsidian 中可用。");
     return false;
   }
   let targetItem = opts.item || null;
@@ -5989,7 +6758,7 @@ function notifyProtocolOrShortcutLaunch(plugin, game) {
 
 function openCapsulePreview(plugin, preferredGame = null) {
   if (!isDesktopCapsuleSupported()) {
-    if (Notice) new Notice("桌面侧边手札胶囊仅在桌面端 Obsidian 中可用。");
+    if (Notice) new Notice(isStandaloneDesktop() ? "桌面侧边手札胶囊仅在桌面端可用。" : "桌面侧边手札胶囊仅在桌面端 Obsidian 中可用。");
     return;
   }
   const game = preferredGame || findGameForCapsule(plugin, null);
@@ -6230,5 +6999,15 @@ module.exports = {
   isCapsuleActiveForGame,
   expandActiveCapsuleForGame,
   refreshGameCapsuleLifecycle,
-  stopGameCapsuleService
+  stopGameCapsuleService,
+  getCapsuleConflictState,
+  forceTakeoverCapsuleOwnership,
+  dismissCapsuleConflictBanner,
+  inspectDualHostCapsuleStatus,
+  CAPSULE_TOP_GUARD_PX,
+  computeCapsuleWindowShapeRects,
+  parseNativeHwndBuffer,
+  recordCapsuleDiagEvent,
+  getCapsuleDiagnosticsSnapshot,
+  forceResetCapsuleWindow
 };

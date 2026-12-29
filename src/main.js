@@ -9,12 +9,30 @@ const {
   addIcon
 } = require("obsidian");
 
+const BANGUMI_TV_FACE_ICON_ID = "bangumi-tv-face";
+const BANGUMI_CEL_FRAME_ICON_ID = "bangumi-cel-frame";
 const BANGUMI_TV_MANAGER_ICON_ID = "bangumi-tv-manager";
 const BANGUMI_ARCHIVE_HALL_ICON_ID = "bangumi-archive-hall";
 
 function registerBangumiCustomIcons() {
   if (typeof addIcon !== "function") return;
-  // 简约复古小电视 + 播放徽记（专属“Bangumi 追番管理器”侧边栏图标）
+  addIcon(BANGUMI_TV_FACE_ICON_ID, '<path d="M33 10L46 27M67 10L54 27M22 28Q50 24 78 28Q92 29 92 45L92 73Q92 87 76 88Q50 91 24 88Q8 87 8 73L8 45Q8 29 22 28ZM22 56Q34 52 42 55M58 55Q66 52 78 56M32 57V65M68 57V65M47 76Q50 74 53 76" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="7"/>');
+  // 保留原画框供已选择它的仓库继续使用
+  addIcon(
+    BANGUMI_CEL_FRAME_ICON_ID,
+    [
+      '<g transform="rotate(-4 50 50)">',
+      '<rect x="12" y="14" width="76" height="72" rx="14" fill="none" stroke="currentColor" stroke-width="7.2" stroke-linejoin="round"/>',
+      '<line x1="12" y1="34" x2="88" y2="34" stroke="currentColor" stroke-width="5.6"/>',
+      '<circle cx="29" cy="24" r="3.8" fill="currentColor"/>',
+      '<rect x="41" y="20.6" width="18" height="6.8" rx="3.4" fill="currentColor"/>',
+      '<circle cx="71" cy="24" r="3.8" fill="currentColor"/>',
+      '<path d="M 42 46 Q 42 42 46 44.5 L 63 55.5 Q 66.5 58 63 60.5 L 46 71.5 Q 42 74 42 70 Z" fill="currentColor"/>',
+      '</g>'
+    ].join("")
+  );
+
+  // 简约复古小电视 + 播放徽记（专属“洛琪米”侧边栏图标）
   addIcon(
     BANGUMI_TV_MANAGER_ICON_ID,
     [
@@ -26,7 +44,7 @@ function registerBangumiCustomIcons() {
     ].join("")
   );
 
-  // 简约双翼透视档案册 + 馆藏星芒（专属“打开番剧档案馆”侧边栏与标签页图标，融合 2D 编目台与 3D 档案室意象）
+  // 简约双翼透视档案册 + 馆藏星芒（专属“打开番剧档案馆”侧边栏与标签页图标）
   addIcon(
     BANGUMI_ARCHIVE_HALL_ICON_ID,
     [
@@ -79,13 +97,6 @@ let {
 
 const netabaTrendService = require("./netaba-trend-service.js");
 const NetabaTrendModal = netabaTrendService.createNetabaTrendModalClass({ Modal, Notice });
-let _cachedDashboard3DSpaceClass = null;
-function getDashboard3DSpaceClass() {
-  if (!_cachedDashboard3DSpaceClass) {
-    _cachedDashboard3DSpaceClass = require("./dashboard-3d-view.js").Dashboard3DSpace;
-  }
-  return _cachedDashboard3DSpaceClass;
-}
 const curatorDesk = require("./dashboard-2d-desk.js");
 const roxyMascotService = require("./roxy-mascot-service.js");
 const seasonalRadarService = require("./seasonal-radar-service.js");
@@ -95,8 +106,10 @@ const {
   tryRequireNode,
   isDesktopNodeAvailable,
   isMobileEnv,
+  isStandaloneDesktop,
   openExternalUrlInSystemBrowser,
-  canSafelyAutoReconcileVaultFolder
+  canSafelyAutoReconcileVaultFolder,
+  getStandaloneHostBridge
 } = require("./platform-env.js");
 const {
   isSamplePreviewActive,
@@ -122,6 +135,7 @@ function getMediaCompanionCore() {
   }
   return _cachedMediaCompanionCore;
 }
+const bangumiCredentials = require("./bangumi-credentials.js");
 let _cachedBangumiSyncService = null;
 function getBangumiSyncService() {
   if (!_cachedBangumiSyncService) {
@@ -217,8 +231,6 @@ const v07Core = require("./v07-core.js");
 
 var DEFAULT_SETTINGS = {
   mode: "lazy",
-  dashboard3dPerfMode: "medium",
-  atelier3DModelStyle: "standard",
   noteRootFolder: "动画笔记",
   coverFolder: "附件/动画封面",
   baseFilePath: "动画笔记/追番广场/动画库.base",
@@ -241,7 +253,7 @@ var DEFAULT_SETTINGS = {
   seasonViewMode: "none",
   showManagerRibbon: true,
   managerRibbonIcon: BANGUMI_TV_MANAGER_ICON_ID,
-  dashboardRibbonIcon: BANGUMI_ARCHIVE_HALL_ICON_ID,
+  dashboardRibbonIcon: BANGUMI_TV_FACE_ICON_ID,
   bangumiUserId: "",
   bangumiSync: {
     accessToken: "",
@@ -348,7 +360,7 @@ var DEFAULT_SETTINGS = {
   customCollectionSections: [],
   enableRoxy2DMascotMaster: true,
   enableRoxy2DMascot: true,
-  roxy2DMinimized: false,
+  roxy2DMinimized: true, // 首次打开只展示小名牌；已保存的展开/收起选择仍优先。
   roxyForceLightweight2D: false,
   roxyQuietMode: false,
   roxyPullToTopHintDismissed: false,
@@ -356,8 +368,6 @@ var DEFAULT_SETTINGS = {
   roxyGestureMemory: {},
   dashboardScoreRankTab: "personal",
   dashboardScoreRankLimit: 10,
-  enableRoxy3DMascot: true,
-  roxy3DMinimized: false,
   deskLayoutMode: "scroll",
   deskDisplayLimit: 0,
   deskPinnedSeasons: [],
@@ -513,7 +523,7 @@ var BangumiScoreDashboardView = class extends ItemView {
   }
 
   getIcon() {
-    return BANGUMI_ARCHIVE_HALL_ICON_ID;
+    return BANGUMI_TV_FACE_ICON_ID;
   }
 
   async onOpen() {
@@ -530,114 +540,22 @@ var BangumiScoreDashboardView = class extends ItemView {
     );
     this.dashboardEl = dashboard;
 
-    this.toggle3DBtn = {
-      click: () => {
-        if (this.space3DInstance) {
-          this.exit3D();
-        } else {
-          this.enter3D();
-        }
-      }
-    };
+    // 移动端/大库冷启即时占位提示（避免 2~3 秒纯白屏无反馈）
+    const loadingCard = dashboard.createDiv();
+    loadingCard.style.cssText =
+      "min-height:42vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:36px 20px;color:var(--text-muted);font-size:13.5px;text-align:center;";
+    const loadingTitle = loadingCard.createDiv({ text: "正在唤醒番剧档案馆…" });
+    loadingTitle.style.cssText = "font-weight:700;font-size:15px;color:var(--text-normal);";
+    loadingCard.createDiv({ text: "正在读取馆藏笔记、封面与追番进度" });
 
     await this.refresh();
-  }
-
-  async enter3D() {
-    if (this.space3DInstance) return;
-    this.saved2DScrollTop = this.contentEl ? this.contentEl.scrollTop : 0;
-    if (this.dashboardEl) {
-      this.dashboardEl.style.display = "none";
-    }
-    const roxyScope =
-      (this.contentEl && typeof this.contentEl.closest === "function" && this.contentEl.closest(".workspace-leaf-content")) ||
-      this.contentEl;
-    const roxyEl = roxyScope ? roxyScope.querySelector(".curator-roxy-widget") : null;
-    if (roxyEl) {
-      roxyEl.style.display = "none";
-    }
-    const items = await this.plugin.collectDashboardItems();
-    const mobileFullscreen = isMobileEnv();
-    this._isMobile3DFullscreen = mobileFullscreen;
-    if (mobileFullscreen && typeof document !== "undefined" && document.body) {
-      document.body.classList.add("bangumi-3d-mobile-active");
-      const wrapper = document.createElement("div");
-      wrapper.className = "bangumi-3d-wrapper is-mobile-3d-fullscreen";
-      document.body.appendChild(wrapper);
-      this.space3DContainer = wrapper;
-    } else {
-      this.space3DContainer = this.contentEl.createDiv("bangumi-3d-wrapper");
-    }
-    const Dashboard3DSpaceClass = getDashboard3DSpaceClass();
-    this.space3DInstance = new Dashboard3DSpaceClass(this.space3DContainer, this.plugin, {
-      items,
-      filterMode: "watching"
-    });
-    if (this.space3DInstance && this.space3DInstance.exitButton) {
-      this.space3DInstance.exitButton.textContent = "← 返回档案馆";
-      this.space3DInstance.exitButton.title = "返回番剧档案馆";
-    }
-    this.space3DInstance.onExit3D = () => {
-      this.exit3D();
-    };
-    roxyMascotService.mountRoxy3DMascot(this.plugin, this.space3DInstance);
-  }
-
-  async exit3D() {
-    if (!this.space3DInstance) return;
-    const restoreScroll = this.saved2DScrollTop || 0;
-    this.destroy3D();
-    if (this.dashboardEl) {
-      this.dashboardEl.style.display = "";
-    }
-    await this.refresh();
-    if (this.contentEl && restoreScroll > 0) {
-      this.contentEl.scrollTop = restoreScroll;
-      if (typeof requestAnimationFrame === "function") {
-        requestAnimationFrame(() => {
-          if (this.contentEl) this.contentEl.scrollTop = restoreScroll;
-        });
-      }
-    }
-  }
-
-  destroy3D() {
-    if (typeof document !== "undefined" && document.body) {
-      document.body.classList.remove("bangumi-3d-mobile-active");
-    }
-    this._isMobile3DFullscreen = false;
-    if (this.space3DInstance) {
-      this.space3DInstance.destroy();
-      this.space3DInstance = null;
-    }
-    if (this.space3DContainer) {
-      this.space3DContainer.remove();
-      this.space3DContainer = null;
-    }
   }
 
   async refresh() {
-    if (this.space3DInstance) {
-      roxyMascotService.mountRoxy3DMascot(this.plugin, this.space3DInstance);
-      return;
-    }
-    if (this.dashboardEl && !this.space3DInstance) {
-      await this.plugin.renderScoreDashboard(this.dashboardEl, {
-        isMarkdown: false,
-        onEnter3D: () => this.enter3D(),
-        bindToggle3DBtn: (btnEl) => {
-          this.topBar3DBtn = btnEl;
-        }
-      });
-    }
+    if (this.dashboardEl) await this.plugin.renderScoreDashboard(this.dashboardEl, { isMarkdown: false });
   }
 
   onResize() {
-    if (this.space3DInstance && typeof this.space3DInstance.handleResize === "function") {
-      try {
-        this.space3DInstance.handleResize();
-      } catch (_) {}
-    }
     if (this.dashboardEl) {
       const triggerAvesGrids = () => {
         if (!this.dashboardEl || !this.dashboardEl.isConnected) return;
@@ -706,7 +624,6 @@ var BangumiScoreDashboardView = class extends ItemView {
       } catch (_) {}
       this.plugin._activeIllustWatcherCleanup = null;
     }
-    this.destroy3D();
     this.dashboardEl = null;
     this.contentEl.empty();
   }
@@ -912,21 +829,18 @@ var BangumiManagerPlugin = class extends Plugin {
     if (!["hover", "always"].includes(this.settings.illustCaptionMode)) {
       this.settings.illustCaptionMode = "hover";
     }
-    if (!["standard", "hd_cel_folio", "hd_collector_box"].includes(this.settings.atelier3DModelStyle)) {
-      this.settings.atelier3DModelStyle = "standard";
-    }
     if (!this.settings.ribbonDefaultsV060Migrated) {
       this.settings.showDashboardRibbon = true;
       this.settings.showManagerRibbon = true;
       this.settings.ribbonDefaultsV060Migrated = true;
     }
     if (typeof this.settings.dashboardRibbonIcon !== "string" || !this.settings.dashboardRibbonIcon.trim()) {
-      this.settings.dashboardRibbonIcon = BANGUMI_ARCHIVE_HALL_ICON_ID;
+      this.settings.dashboardRibbonIcon = BANGUMI_TV_FACE_ICON_ID;
     }
     if (typeof this.settings.managerRibbonIcon !== "string" || !this.settings.managerRibbonIcon.trim()) {
       this.settings.managerRibbonIcon = BANGUMI_TV_MANAGER_ICON_ID;
     }
-    this.defaultDashboardRibbonIcon = BANGUMI_ARCHIVE_HALL_ICON_ID;
+    this.defaultDashboardRibbonIcon = BANGUMI_TV_FACE_ICON_ID;
     this.defaultManagerRibbonIcon = BANGUMI_TV_MANAGER_ICON_ID;
 
     // 归一化顶部六个工作台页签顺序
@@ -991,6 +905,7 @@ var BangumiManagerPlugin = class extends Plugin {
         settingsChangedOnLoad = true;
       }
     }
+    await bangumiCredentials.initialize(this);
     if (settingsChangedOnLoad) {
       await this.saveData(this.settings);
     }
@@ -1094,6 +1009,14 @@ var BangumiManagerPlugin = class extends Plugin {
       }
     });
 
+    if (!isMobileEnv() && !isStandaloneDesktop()) {
+      this.addCommand({
+        id: "open-reading-room",
+        name: "打开三维档案馆",
+        callback: () => this.openReadingRoom()
+      });
+    }
+
     this.addCommand({
       id: "open-local-media-linker",
       name: "打开本地视频关联面板",
@@ -1170,20 +1093,6 @@ var BangumiManagerPlugin = class extends Plugin {
       }
     });
 
-    this.addCommand({
-      id: "open-bangumi-3d-space",
-      name: "打开番剧档案馆（3D 原画展厅）",
-      callback: async () => {
-        await this.openScoreDashboardView();
-        const leaves = this.app.workspace.getLeavesOfType(BANGUMI_SCORE_DASHBOARD_VIEW_TYPE);
-        if (leaves.length > 0 && leaves[0].view) {
-          const view = leaves[0].view;
-          if (view.toggle3DBtn && !view.space3DInstance) {
-            view.toggle3DBtn.click();
-          }
-        }
-      }
-    });
 
     this.addCommand({
       id: "initialize-missing-files",
@@ -1259,6 +1168,30 @@ var BangumiManagerPlugin = class extends Plugin {
       name: "检查并兼容升级旧版动画笔记",
       callback: async () => {
         await this.inspectAndUpgradeLegacyNotes({ dryRun: false, showNotice: true });
+      }
+    });
+    this.addCommand({
+      id: "capture-overlay-forensics",
+      name: "排查异常横条：立即抓取屏幕置顶浮窗诊断报告",
+      callback: async () => {
+        const forensicsSvc = require("./overlay-forensics-service");
+        await forensicsSvc.captureOverlayForensicsReport(this, { reason: "command_immediate" });
+      }
+    });
+    this.addCommand({
+      id: "capture-overlay-forensics-delayed",
+      name: "排查异常横条：3 秒后静默抓证（切回播放器现场）",
+      callback: () => {
+        const forensicsSvc = require("./overlay-forensics-service");
+        forensicsSvc.scheduleDelayedOverlayForensics(this, 3);
+      }
+    });
+    this.addCommand({
+      id: "force-reset-floating-capsule",
+      name: "急救：强制销毁并重置侧边手札浮窗",
+      callback: () => {
+        const capSvc = require("./game-floating-capsule-service");
+        capSvc.forceResetCapsuleWindow(this, { reason: "command_emergency_reset" });
       }
     });
     this.registerEvent(
@@ -1451,6 +1384,22 @@ var BangumiManagerPlugin = class extends Plugin {
         if (this.pathMigrationState?.status === "running") return;
         if (file && isGalleryMediaVaultPath(file.path)) {
           scheduleGalleryVaultSync(160);
+        }
+        if (file && file.extension === "md" && !this.isSelfWritingNote(file.path)) {
+          const isNoteHit =
+            this.isTargetNote(file) || characterArchiveService.isCharacterNotePath(this, file);
+          if (isNoteHit) {
+            if (
+              this.settings.personalRatingCache &&
+              Object.prototype.hasOwnProperty.call(this.settings.personalRatingCache, file.path)
+            ) {
+              delete this.settings.personalRatingCache[file.path];
+            }
+            clearTimeout(this.dashboardAutoRefreshTimer);
+            this.dashboardAutoRefreshTimer = setTimeout(async () => {
+              await this.refreshOpenDashboardViews().catch(() => {});
+            }, 320);
+          }
         }
       })
     );
@@ -1797,6 +1746,10 @@ var BangumiManagerPlugin = class extends Plugin {
   }
   onunload() {
     this.unloaded = true;
+    bangumiCredentials.dispose(this);
+    try { this._readingRoom?.close(); }
+    catch (error) { console.warn("[Bangumi Manager] 三维档案馆清理失败", error); }
+    this._readingRoom = null;
     clearTimeout(this._instantWatchWarmupTimer);
     this._biliLiveUnloaded = true;
     bilibiliLiveService.stopBilibiliLiveMonitor(this);
@@ -1808,6 +1761,7 @@ var BangumiManagerPlugin = class extends Plugin {
     }
     if (_cachedBangumiSyncService) {
       _cachedBangumiSyncService.stopBangumiSyncService(this);
+      _cachedBangumiSyncService.releaseBangumiSession(this);
     }
     if (_cachedNasMediaBridgeService && typeof _cachedNasMediaBridgeService.clearNasBridgeCache === "function") {
       _cachedNasMediaBridgeService.clearNasBridgeCache();
@@ -1844,8 +1798,6 @@ var BangumiManagerPlugin = class extends Plugin {
         "bangumi-score-dashboard-style",
         "bm9-rating-compare-styles",
         "bm-custom-anime-modal-styles",
-        "atelier-cel-style",
-        "bangumi-roxy-3d-style",
         "bangumi-settings-spotlight-styles",
         "bm11-bangumi-sync-modal-style",
         "bm11-subtitle-timeline-modal-style",
@@ -1860,9 +1812,8 @@ var BangumiManagerPlugin = class extends Plugin {
       }
       if (document.body) {
         document.body
-          .querySelectorAll(":scope > .bm7-drawer, :scope > .bm7-portal-host, :scope > .bangumi-3d-wrapper, :scope > .bm100-atl-layer, :scope > .bm11-watch-drawer, :scope > .bm11-floating-bar")
+          .querySelectorAll(":scope > .bm7-drawer, :scope > .bm7-portal-host, :scope > .bm100-atl-layer, :scope > .bm11-watch-drawer, :scope > .bm11-floating-bar")
           .forEach((el) => el.remove());
-        document.body.classList.remove("bangumi-3d-mobile-active");
       }
     }
     if (this.calloutSyncTimers) {
@@ -1908,6 +1859,11 @@ var BangumiManagerPlugin = class extends Plugin {
           }
           if (typeof mainWin.moveTop === "function") mainWin.moveTop();
           mainWin.focus();
+        } else {
+          const bridge = getStandaloneHostBridge();
+          if (bridge && typeof bridge.focusMainWindow === "function") {
+            bridge.focusMainWindow();
+          }
         }
       }
     } catch (_) {}
@@ -2003,6 +1959,39 @@ var BangumiManagerPlugin = class extends Plugin {
     }
   }
 
+  async onExternalSettingsChange() {
+    if (this.unloaded) return;
+    try {
+      const latest = await this.loadData();
+      if (!latest || typeof latest !== "object") return;
+      const merged = Object.assign({}, DEFAULT_SETTINGS, latest);
+      merged.bangumiSync = {...(latest.bangumiSync || {})};
+      if (this.settings && typeof this.settings === "object") {
+        for (const k of Object.keys(this.settings)) {
+          if (!Object.prototype.hasOwnProperty.call(merged, k)) {
+            delete this.settings[k];
+          }
+        }
+        Object.assign(this.settings, merged);
+      } else {
+        this.settings = merged;
+      }
+      bangumiCredentials.attach(this);
+      globalThis.__BangumiPreferredEpisodeFiles =
+        this.settings.preferredEpisodeFiles && typeof this.settings.preferredEpisodeFiles === "object"
+          ? this.settings.preferredEpisodeFiles
+          : {};
+      localMediaIndexService.ensureLocalMediaSettingsShape(this);
+      await this.refreshOpenDashboardViews().catch(() => {});
+    } catch (err) {
+      console.warn("[Bangumi Manager] 同步外部 data.json 变更失败:", err);
+    }
+  }
+
+  async saveData(data) {
+    return super.saveData(await bangumiCredentials.savePayload(this,data));
+  }
+
   async saveSettings() {
     if (this.unloaded) {
       return;
@@ -2093,7 +2082,7 @@ var BangumiManagerPlugin = class extends Plugin {
       BANGUMI_TV_MANAGER_ICON_ID;
     this.managerRibbon = this.addRibbonIcon(
       iconId,
-      "Bangumi 追番管理器",
+      "洛琪米",
       () => {
         new ManagerRibbonModal(
           this.app,
@@ -2116,7 +2105,7 @@ var BangumiManagerPlugin = class extends Plugin {
 
     const iconId =
       String(this.settings.dashboardRibbonIcon || "").trim() ||
-      BANGUMI_ARCHIVE_HALL_ICON_ID;
+      BANGUMI_TV_FACE_ICON_ID;
     this.dashboardRibbon = this.addRibbonIcon(
       iconId,
       "打开番剧档案馆",
@@ -3380,23 +3369,7 @@ views:
             }
           );
 
-        newContent = updateScoreFields(
-          newContent,
-          this.settings.showBangumiUserScore !== false
-            ? (
-                bangumiRatingCache[subjectId] ||
-                oldBangumiScore ||
-                "未评分"
-              )
-            : null,
-          this.settings.showPersonalScore !== false
-            ? (
-                oldPersonalScore ||
-                personalRatingCache[file.path] ||
-                "未评分"
-              )
-            : null
-        );
+        newContent = updateScoreFields(newContent, bangumiRatingCache[subjectId] || oldBangumiScore, personalRatingCache[file.path], this.settings.showPersonalScore !== false);
 
         if (newContent !== content) {
           await this.app.vault.modify(file, newContent);
@@ -3566,21 +3539,7 @@ views:
           oldBangumiScore ||
           "\u672A\u8BC4\u5206";
 
-        const personalScore =
-          oldPersonalScore ||
-          personalRatingCache[file.path] ||
-          "\u672A\u8BC4\u5206";
-
-        const newContent =
-          updateScoreFields(
-            content,
-            this.settings.showBangumiUserScore !== false
-              ? bgmScore
-              : null,
-            this.settings.showPersonalScore !== false
-              ? personalScore
-              : null
-          );
+        const newContent = updateScoreFields(content, bgmScore, personalRatingCache[file.path], this.settings.showPersonalScore !== false);
 
         if (newContent !== content) {
           await this.app.vault.modify(
@@ -4011,6 +3970,34 @@ if (this.settings.seasonViewMode === "current") {
     }
   }
 
+  openNetabaPageSelectModal() {
+    if (typeof NetabaPageSelectModal === "function") {
+      new NetabaPageSelectModal(this.app, this).open();
+    }
+  }
+
+  openCompanionToolsModal(options = {}) {
+    const { openCompanionToolsModal } = require("./companion-tools-catalog.js");
+    return openCompanionToolsModal(this.app, this, options);
+  }
+
+  openReadingRoom(onClose) {
+    if (isMobileEnv() || this.unloaded) return null;
+    if (this._readingRoom) return this._readingRoom;
+    try {
+      const { createReadingRoom } = require("./reading-desk.js");
+      this._readingRoom = createReadingRoom(this, () => {
+        this._readingRoom = null;
+        onClose?.();
+      });
+      return this._readingRoom;
+    } catch (error) {
+      console.error("[Bangumi Manager] 三维档案馆打开失败", error);
+      new Notice("三维档案馆未能启动，请重新打开。二维档案馆仍可使用。");
+      return null;
+    }
+  }
+
   async openScoreDashboardView() {
     const leaves =
       this.app.workspace.getLeavesOfType(
@@ -4168,15 +4155,7 @@ if (this.settings.seasonViewMode === "current") {
   }
 
   parseDashboardScore(value) {
-    const score = Number(
-      cleanValue(value)
-    );
-
-    return Number.isFinite(score) &&
-      score >= 0 &&
-      score <= 10
-      ? score
-      : null;
+    return noteUtils.readScore(value);
   }
 
   getSubjectTagsCacheFilePath() {
@@ -4274,7 +4253,7 @@ if (this.settings.seasonViewMode === "current") {
     }
   }
 
-  async collectDashboardItems() {
+  async collectDashboardItems(options = {}) {
     const result = [];
     const subjectTagsCache = this.loadSubjectTagsCache();
     let hasUncachedSubjectTags = false;
@@ -4393,17 +4372,9 @@ if (this.settings.seasonViewMode === "current") {
         state: cleanValue(
           parsed.fields.观看状态
         ) || "未设置",
-        personalScore: this.parseDashboardScore(
-          parsed.fields.我的评分
-        ),
-        bangumiScore: this.parseDashboardScore(
-          parsed.fields["你在 BGM 上的评分"] ||
-          parsed.fields["你在BGM上的评分"] ||
-          parsed.fields.BGM用户评分 ||
-          parsed.fields["BGM 用户评分"] ||
-          parsed.fields.Bangumi用户评分 ||
-          (subjectId ? (this.settings.bangumiRatingCache || {})[subjectId] : "")
-        ),
+        personalScore: noteUtils.resolvePersonalScore(parsed.fields, this.settings.personalRatingCache?.[file.path], this.settings.bangumiRatingCache?.[subjectId]),
+        personalScoreCleared: cleanValue(parsed.fields.我的评分已清除) === "是",
+        bangumiScore: noteUtils.readScore(this.settings.bangumiPublicRatingCache?.[subjectId]) ?? noteUtils.readScore(parsed.fields.BGM评分 || parsed.fields["BGM 评分"]),
         publicScore: this.parseDashboardScore(
           (subjectId ? (this.settings.bangumiPublicRatingCache || {})[subjectId] : "") ||
           parsed.fields.BGM评分 ||
@@ -4451,7 +4422,7 @@ if (this.settings.seasonViewMode === "current") {
         setSamplePreviewActive(this, false);
       }
       this._samplePreviewItemsCache = null;
-      if (hasUncachedSubjectTags) {
+      if (hasUncachedSubjectTags && !options?.skipTagHydration) {
         this.ensureSubjectTagsCacheHydrated(result).catch(() => {});
       }
       return result;
@@ -7443,6 +7414,7 @@ if (this.settings.seasonViewMode === "current") {
         const content = await this.app.vault.read(file);
         const res = inspectAndUpgradeAnimeNoteContent(content, {
           ...scoreOpts,
+          showPersonalScore: this.settings.showPersonalScore !== false,
           cachedPersonalScore: personalCache[file.path] || ""
         });
         if (!res.isTargetAnimeNote) continue;
@@ -7517,12 +7489,15 @@ if (this.settings.seasonViewMode === "current") {
       }
       if (updates.score !== undefined) {
         const rawScoreStr = String(updates.score ?? "").trim();
+        const parsedScoreNum = Number(rawScoreStr);
         const isCleared =
           updates.score === null ||
           rawScoreStr === "" ||
           rawScoreStr === "未评分" ||
-          !Number.isFinite(Number(rawScoreStr));
-        item.personalScore = isCleared ? null : Number(rawScoreStr);
+          !Number.isFinite(parsedScoreNum) ||
+          parsedScoreNum <= 0;
+        item.personalScore = isCleared ? null : Math.min(10, Math.round(parsedScoreNum * 10) / 10);
+        item.personalScoreCleared = isCleared;
       }
       if (updates.addTag) {
         const tagArr = Array.isArray(item.tags)
@@ -7562,14 +7537,15 @@ if (this.settings.seasonViewMode === "current") {
 
       if (updates.score !== undefined) {
         const rawScoreStr = String(updates.score ?? "").trim();
+        const parsedScoreNum = Number(rawScoreStr);
         const isCleared =
           updates.score === null ||
           rawScoreStr === "" ||
           rawScoreStr === "未评分" ||
-          !Number.isFinite(Number(rawScoreStr));
-        const scoreStr = isCleared ? "未评分" : String(Number(rawScoreStr));
-        newContent = updateFrontmatterField(newContent, "我的评分", scoreStr);
-        newContent = updateCalloutTableRow(newContent, "我的评分", scoreStr);
+          !Number.isFinite(parsedScoreNum) ||
+          parsedScoreNum <= 0;
+        const normalizedScore = isCleared ? null : Math.min(10, Math.round(parsedScoreNum * 10) / 10);
+        newContent = noteUtils.writePersonalScore(newContent, normalizedScore, this.settings.showPersonalScore !== false);
       }
 
       if (updates.addTag) {
@@ -7682,12 +7658,15 @@ if (this.settings.seasonViewMode === "current") {
       }
       if (updates.score !== undefined) {
         const rawScoreStr = String(updates.score ?? "").trim();
+        const parsedScoreNum = Number(rawScoreStr);
         const isCleared =
           updates.score === null ||
           rawScoreStr === "" ||
           rawScoreStr === "未评分" ||
-          !Number.isFinite(Number(rawScoreStr));
-        item.personalScore = isCleared ? null : Number(rawScoreStr);
+          !Number.isFinite(parsedScoreNum) ||
+          parsedScoreNum <= 0;
+        item.personalScore = isCleared ? null : Math.min(10, Math.round(parsedScoreNum * 10) / 10);
+        item.personalScoreCleared = isCleared;
         if (item.personalScore !== null && Number.isFinite(item.personalScore)) {
           animeActivityService.recordAnimeActivity(this, {
             type: "score",
@@ -7790,7 +7769,7 @@ if (this.settings.seasonViewMode === "current") {
     const leaves = this.app.workspace.getLeavesOfType(BANGUMI_SCORE_DASHBOARD_VIEW_TYPE);
     for (const leaf of leaves) {
       const view = leaf.view;
-      if (view && view.dashboardEl && !view.space3DInstance) {
+      if (view && view.dashboardEl) {
         const applied = curatorDesk.applyIncrementalDashboardUpdate(this, view.dashboardEl, item, updates);
         if (!applied) {
           await view.refresh();
@@ -7868,54 +7847,9 @@ if (this.settings.seasonViewMode === "current") {
   }
 
   openScoreMenu(event, item) {
-    if (!item) return;
-    const menu = new Menu();
-
-    const scores = [
-      { score: 10, label: "10 分 (★★★★★ 极佳)" },
-      { score: 9, label: "9 分 (★★★★☆ 优秀)" },
-      { score: 8, label: "8 分 (★★★★ 推荐)" },
-      { score: 7, label: "7 分 (★★★☆ 良好)" },
-      { score: 6, label: "6 分 (★★★ 尚可)" },
-      { score: 5, label: "5 分 (★★☆ 勉强)" },
-      { score: 4, label: "4 分 (★★ 较差)" },
-      { score: 3, label: "3 分 (★☆ 差)" },
-      { score: 2, label: "2 分 (★ 很差)" },
-      { score: 1, label: "1 分 (☆ 不忍直视)" }
-    ];
-
-    scores.forEach(({ score, label }) => {
-      menu.addItem((menuItem) => {
-        menuItem
-          .setTitle(label)
-          .setChecked(item.personalScore === score)
-          .onClick(async () => {
-            await this.quickUpdateAnimeNote(item, { score });
-            new Notice(`已更新《${item.name}》个人评分为：${score} 分`);
-          });
-      });
+    return require("./personal-score-panel.js").openPersonalScorePanel({
+      plugin: this, item, anchor: event?.currentTarget || event?.target
     });
-
-    menu.addSeparator();
-
-    menu.addItem((menuItem) => {
-      menuItem
-        .setTitle("清除评分 (设为未评分)")
-        .setIcon("trash-2")
-        .setChecked(item.personalScore === null)
-        .onClick(async () => {
-          await this.quickUpdateAnimeNote(item, { score: "未评分" });
-          new Notice(`已清除《${item.name}》个人评分`);
-        });
-    });
-
-    if (event && event.nativeEvent instanceof MouseEvent) {
-      menu.showAtMouseEvent(event.nativeEvent);
-    } else if (event instanceof MouseEvent) {
-      menu.showAtMouseEvent(event);
-    } else if (event && typeof event.clientX === "number") {
-      menu.showAtPosition({ x: event.clientX, y: event.clientY });
-    }
   }
 
   createDashboardSection(parentContainer, {
@@ -8579,10 +8513,10 @@ if (this.settings.seasonViewMode === "current") {
       ".trend-tip-score{font-size:14px;font-weight:700;color:var(--interactive-accent);}",
       ".trend-tip-score .score-label{font-size:11px;font-weight:normal;color:var(--text-muted);}",
       ".trend-tip-meta{color:var(--text-muted);font-size:11px;}",
-      ".trend-tip-ep{color:var(--color-green, #28a745);font-size:11px;font-weight:600;margin-top:2px;}",
+      ".trend-tip-ep{color:var(--bm7-ok, var(--text-muted));font-size:11px;font-weight:600;margin-top:2px;}",
       ".bangumi-grid-local-bar{display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap;}",
       ".bangumi-local-capsule{font-size:.75em;padding:2px 7px;border-radius:4px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:3px;transition:all .15s ease;}",
-      ".bangumi-local-capsule.is-synced{background:rgba(40,167,69,0.12);color:var(--color-green, #28a745);border:1px solid rgba(40,167,69,0.25);}",
+      ".bangumi-local-capsule.is-synced{background:rgba(68,92,116,0.12);color:var(--bm7-ok, var(--text-muted));border:1px solid rgba(68,92,116,0.25);}",
       ".bangumi-local-capsule.has-new{background:rgba(0,123,255,0.15);color:var(--interactive-accent);border:1px solid rgba(0,123,255,0.3);}",
       ".bangumi-local-capsule.is-missing{background:rgba(235,87,87,0.12);color:var(--text-error);border:1px solid rgba(235,87,87,0.25);}",
       ".bangumi-local-capsule:hover{filter:brightness(1.15);transform:translateY(-1px);}",
@@ -8591,9 +8525,6 @@ if (this.settings.seasonViewMode === "current") {
       ".bangumi-local-action-btn.is-play:hover{filter:brightness(1.1);}",
       ".bangumi-local-action-btn.is-folder:hover{background:var(--background-modifier-hover);}",
       ".bangumi-grid-ep-btn.is-trend{margin-left:auto;background:rgba(0,123,255,0.12);color:var(--interactive-accent);border:1px solid rgba(0,123,255,0.25);font-size:.78em;padding:2px 6px;}",
-      ".bangumi-3d-wrapper{width:100%;height:100%;min-height:640px;position:relative;}",
-      ".bangumi-3d-wrapper.is-mobile-3d-fullscreen{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;height:100dvh!important;min-height:0!important;z-index:9999!important;overflow:hidden!important;background:#eae5e1!important;}",
-      "body.bangumi-3d-mobile-active .mobile-navbar,body.bangumi-3d-mobile-active .mobile-toolbar{pointer-events:none!important;}",
       curatorDesk.getCuratorDeskStyles()
     ].join("\n");
 
@@ -8727,7 +8658,7 @@ if (this.settings.seasonViewMode === "current") {
                   nativeBox.innerHTML = '<div style="padding:16px;text-align:center;color:var(--text-muted);">正在加载原生趋势图……</div>';
                   try {
                     const rawData = await netabaTrendService.fetchSubjectTrendData(this.app, sid);
-                    const pScore = this.parseDashboardScore(parsed?.fields?.我的评分);
+                    const pScore = noteUtils.resolvePersonalScore(parsed?.fields);
                     const normData = netabaTrendService.normalizeTrendData(rawData, pScore);
                     netabaTrendService.renderNativeTrendSvg(nativeBox, normData);
                     new Notice("已渲染原生轻量评分趋势图");
@@ -9548,7 +9479,7 @@ var ManagerRibbonModal = class extends Modal {
     );
     this.addButton(
       contentEl,
-      "打开番剧档案馆（含 3D 原画展厅）",
+      "打开番剧档案馆",
       async () => {
         this.close();
         await this.plugin.openScoreDashboardView();
@@ -11032,15 +10963,4 @@ var BatchTagManagerModal = class extends Modal {
   }
 };
 
-Object.defineProperty(BangumiManagerPlugin, "Dashboard3DSpace", {
-  configurable: true,
-  enumerable: true,
-  get: getDashboard3DSpaceClass
-});
 module.exports = BangumiManagerPlugin;
-Object.defineProperty(module.exports, "Dashboard3DSpace", {
-  configurable: true,
-  enumerable: true,
-  get: getDashboard3DSpaceClass
-});
-

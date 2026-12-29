@@ -1,12 +1,30 @@
 # 洛琪米 Roxymi
 
-管理追番进度、整理收藏、写观片手札。原名 Bangumi Manager。
+洛琪米（Roxymi，原 Bangumi Manager）提供 Windows 桌面端和 Obsidian 插件。这是测试版，正式版仍保留在 1.1.2。
 
-[Windows 桌面版和新版插件（Beta）](https://github.com/Curelove/Roxymi/releases/tag/v1.2.0-beta.1) · [插件正式版](https://github.com/Curelove/Roxymi/releases/latest) · [开发分支](https://github.com/Curelove/Roxymi/tree/dev)
+### 选择下载文件
 
-Windows 用户建议下载文件名以 **Roxymi-Setup** 开头的安装包。旧版插件目录名仍为 `bangumi-manager`，请保留已有档案与设置。公开包不附带个人三维角色模型。
+- **Windows 10 / 11 x64** 建议下载 `Roxymi-Setup-1.2.0-beta.1-win-x64.exe`，退出旧版后双击安装。已有安装版可选原目录。
+- 便携使用请完整解压 `Roxymi-v1.2.0-beta.1-win-x64.zip`，打开文件夹内的 `Bangumi-Manager.exe`。安装版和便携版任选一种。
+- **Obsidian** 请保留插件目录名 `bangumi-manager`，仅更新同一版本的 `main.js` 和 `manifest.json`，保留原有设置和笔记。
+- Windows 包暂未签名。请从本仓库下载，可用 `SHA256SUMS.txt` 核对文件。首次试用建议先备份档案。
 
-## Obsidian 插件正式版说明
+### 本次变化
+
+- 新增独立桌面端。可在「设置中心 → 软件版本与更新」选择自动下载、仅提醒或关闭。下载后等你点击「重启并更新」才安装。支持忽略单个版本，手动检查可再次查看。稳定版用户无需切换到测试版。
+- 更新三维档案馆的翻阅、阅读与猜番体验。公开包不附带个人制作的三维角色模型和动作工程，仍可使用档案浏览功能。
+- 增加个人评分、短评浏览和同步前核对。旧版 Bangumi 令牌需要在使用的设备上验证迁移。
+- 追番任务可交给 qBittorrent 或兼容 aria2 的下载工具，包含 FluxDown 和 Motrix 的连接预设。请使用自己有权下载的内容。
+
+
+[获取测试版](https://github.com/Curelove/Roxymi/releases/tag/v1.2.0-beta.1) · [桌面版使用说明](desktop/桌面版使用说明.md)
+
+## 从源码构建
+
+在仓库根目录运行 `npm ci` 和 `node build.js` 生成插件。Windows 桌面端还需运行 `npm ci --prefix desktop` 和 `node desktop/scripts/package-win.js --public`。测试中依赖本地角色资产的场景在无模型时会跳过。
+
+## 插件与收藏管理
+
 
 > **把你的 Obsidian 变成跨桌面与移动端的私人追番与 ACG 原画典藏馆。**  
 > 集 **Bangumi 追番自动编目**、**六大典藏展馆（追番 / 全部番剧 / 角色 / 画册 / 音声 / 游戏）**、**四站评分对比（Bangumi / AniList / MyAnimeList / Filmarks）**、**2.5D 画廊展墙与精装翻书画集**、**3D 原画展厅双子视图与 Blender 精雕 PBR 装帧**、**洛琪希动态伴读视线交互**、**角色跨番等身标尺**、**观片手札帧级空降** 及 **漫猫单集唯一 RSS + qBittorrent 自动追番下载** 于一体的 Obsidian 全平台插件（支持 Windows / macOS / Linux / Android / iOS）。
@@ -64,13 +82,13 @@ Windows 用户建议下载文件名以 **Roxymi-Setup** 开头的安装包。旧
 https://github.com/Curelove/Roxymi
 ```
 
-3. 点击 **Add Plugin** 完成后，返回「设置 -> 第三方插件」开启 **Bangumi 追番管理器** 即可。
+3. 点击 **Add Plugin** 完成后，返回「设置 -> 第三方插件」开启 **洛琪米 · Roxymi** 即可。
 
 ### 方式二：通过 GitHub Releases 手动安装
 
 1. 前往 [Releases 页面](https://github.com/Curelove/Roxymi/releases) 下载最新版本的 **`main.js`** 与 **`manifest.json`** 两个文件。
 2. 在你的 Obsidian 仓库下新建插件文件夹 `.obsidian/plugins/bangumi-manager/`，将上述两个文件放入其中。
-3. 重新加载 Obsidian 或刷新第三方插件列表，启用 **Bangumi 追番管理器**。
+3. 重新加载 Obsidian 或刷新第三方插件列表，启用 **洛琪米 · Roxymi**。
 
 安装完成后的插件目录结构如下：
 
@@ -117,7 +135,7 @@ https://github.com/Curelove/Roxymi
    - **封面与分类附件目录**：`附件/动画封面`、`附件/角色立绘`、`附件/画册典藏`、`附件/观片手札图片`、`附件/游戏封面`、`附件/音声典藏`（已有 `附件/台词音声库` 自动兼容）
    - 日后若修改任意仓库目录路径，离开输入框后插件会自动在后台迁移已有文件并同步更新所有笔记引用；若更换电脑上的「**本地动画根目录**」，插件还会贴心提示一键批量替换旧盘符前缀或解绑旧目录关联。
 3. **三、侧边栏按钮**  
-   左侧功能栏默认常驻显示「**打开番剧档案馆**」（双翼档案册图标）与「**Bangumi 追番管理器**」（复古小电视图标）两个快捷入口。在设置页直接点击对应的图标按钮，即可打开图标选择器自由更换内置图标或 Obsidian 图标库样式。
+   左侧功能栏默认常驻显示「**打开番剧档案馆**」（双翼档案册图标）与「**洛琪米 · Roxymi**」（复古小电视图标）两个快捷入口。在设置页直接点击对应的图标按钮，即可打开图标选择器自由更换内置图标或 Obsidian 图标库样式。
 4. **四、下载扩展包**  
    点击一键下载「**洛琪希高清立绘扩展包**」与「**三维精装模型与 PBR 材质扩展包**」，并可在「标准轻量原画夹 / 赛璐珞原画装裱夹 / 典藏精装 BD 礼盒」三种实体装帧风格间实时切换。
 5. **五、进入番剧档案馆**  

@@ -556,7 +556,7 @@ function readLiveThemePalette(shellEl, ownerWin) {
     const ink3 = resolveColor(getVar("--bm7-ink-3", dark ? "#7a849c" : "#8a94a8"), ink2);
     const accent = resolveColor(getVar("--bm7-accent", dark ? "#8c7cf0" : "#4361ee"), dark ? [140, 124, 240, 1] : [67, 97, 238, 1]);
     const accentInk = resolveColor(getVar("--bm7-accent-ink", "#ffffff"), [255, 255, 255, 1]);
-    const ok = resolveColor(getVar("--bm7-ok", dark ? "#4cc38a" : "#2f9e6e"), [47, 158, 110, 1]);
+    const ok = resolveColor(getVar("--bm7-ok", dark ? "#acbccd" : "#476477"), [47, 158, 110, 1]);
     const live = resolveColor(getVar("--bm7-live", dark ? "#ff6b6f" : "#e5484d"), [229, 72, 77, 1]);
     const gold = resolveColor(getVar("--bm7-gold", dark ? "#e3b34f" : "#c6922a"), [198, 146, 42, 1]);
 

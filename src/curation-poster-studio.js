@@ -683,6 +683,31 @@ function diamond(ctx, x, y, r, color) {
   ctx.fill();
   ctx.restore();
 }
+function drawBrandMark(ctx, cx, cy, size, color) {
+  const s = (size || 18) / 100;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate((-4 * Math.PI) / 180);
+  ctx.scale(s, s);
+  ctx.translate(-50, -50);
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 7;
+  ctx.lineCap = ctx.lineJoin = "round";
+  ctx.stroke(new Path2D("M33 10L46 27M67 10L54 27M22 28Q50 24 78 28Q92 29 92 45L92 73Q92 87 76 88Q50 91 24 88Q8 87 8 73L8 45Q8 29 22 28ZM22 56Q34 52 42 55M58 55Q66 52 78 56M32 57V65M68 57V65M47 76Q50 74 53 76"));
+  ctx.restore();
+}
+function drawBrandCredit(ctx, text, x, y, o) {
+  const op = o || {};
+  const size = op.markSize || 18;
+  const gap = op.markGap || 7;
+  const tw = measure(ctx, text, op.font, op.spacing);
+  const total = size + gap + tw;
+  const align = op.align || "left";
+  const startX = align === "center" ? x - total / 2 : align === "right" ? x - total : x;
+  drawBrandMark(ctx, startX + size / 2, y - size * 0.34, size, op.color || "#000");
+  txt(ctx, text, startX + size + gap, y, Object.assign({}, op, { align: "left" }));
+}
 function hline(ctx, x1, x2, y, color, width, dash) {
   ctx.save();
   ctx.strokeStyle = color;
@@ -1462,7 +1487,7 @@ T.roxy = {
     hline(ctx, M, W - M, top, P.line, 1.2);
     txt(ctx, `策展　${model.curatorName}`, M, top + 76, { font: F(30, P.hand, 600), color: P.ink });
     txt(ctx, model.dateLabel, M, top + 120, { font: F(22, P.hand, 400), color: P.ink2 });
-    txt(ctx, "由 Bangumi Manager 排版生成", M, top + 160, { font: F(18, P.body, 400), color: P.ink3 });
+    drawBrandCredit(ctx, "由 Bangumi Manager 排版生成", M, top + 160, { font: F(18, P.body, 400), color: P.ink3, markSize: 18 });
     drawRoundSeal(R, W - M - 96, top + 104, 80, model);
     return top + 230;
   }
@@ -1685,7 +1710,11 @@ T.paper = {
     rows.forEach(([k, v], i) => {
       const ry = top + 54 + i * 36;
       txt(ctx, k, M, ry, { font: f, color: P.ink3, spacing: 2 });
-      txt(ctx, fit(ctx, v, f, CW - 330), M + 110, ry, { font: f, color: P.ink });
+      if (i === 3) {
+        drawBrandCredit(ctx, fit(ctx, v, f, CW - 356), M + 110, ry, { font: f, color: P.ink, markSize: 18 });
+      } else {
+        txt(ctx, fit(ctx, v, f, CW - 330), M + 110, ry, { font: f, color: P.ink });
+      }
     });
     drawSquareSeal(R, W - M - 128, top + 34, 124);
     return top + 220;
@@ -1905,7 +1934,7 @@ T.cinema = {
     txt(ctx, "No.", sx, top + 56, { font: F(18, MONO, 500), color: P.ink3, align: "center" });
     txt(ctx, model.issue, sx, top + 98, { font: F(30, MONO, 600), color: P.accent, align: "center" });
     txt(ctx, model.dateDot, sx, top + 138, { font: F(18, MONO, 400), color: P.ink2, align: "center" });
-    txt(ctx, "由 Bangumi Manager 排版生成", W / 2, top + h + 48, { font: F(18, P.body, 400), color: P.ink3, align: "center" });
+    drawBrandCredit(ctx, "由 Bangumi Manager 排版生成", W / 2, top + h + 48, { font: F(18, P.body, 400), color: P.ink3, align: "center", markSize: 18 });
     return top + h + 90;
   }
 };
@@ -2133,7 +2162,7 @@ T.cel = {
     halftone(ctx, M, top, CW, 10, 14, 3.2, "rgba(40,118,222,0.4)", "left");
     txt(ctx, "— 本册完 —", W / 2, top + 66, { font: F(26, SANS, 900), color: P.ink, align: "center", spacing: 6 });
     txt(ctx, fit(ctx, `策展 ${model.curatorName} · ${model.dateDot} · 全 ${model.stats.total} 部`, F(20, SANS, 600), CW), W / 2, top + 106, { font: F(20, SANS, 600), color: P.ink2, align: "center" });
-    txt(ctx, "由 Bangumi Manager 排版生成", W / 2, top + 140, { font: F(18, SANS, 500), color: P.ink3, align: "center" });
+    drawBrandCredit(ctx, "由 Bangumi Manager 排版生成", W / 2, top + 140, { font: F(18, SANS, 500), color: P.ink3, align: "center", markSize: 18 });
     return top + 180 + P.top;
   }
 };
@@ -2340,7 +2369,7 @@ T.glow = {
     hline(ctx, W / 2 - 40, W / 2 + 40, top, P.accent, 1.2);
     txt(ctx, `策展人　${model.curatorName}`, W / 2, top + 58, { font: F(26, P.title, 600), color: P.ink, align: "center" });
     txt(ctx, `展期 ${model.periodLabel}　·　${model.dateDot} 布展`, W / 2, top + 98, { font: F(20, SANS, 400), color: P.ink2, align: "center" });
-    txt(ctx, "由 Bangumi Manager 排版生成", W / 2, top + 134, { font: F(18, SANS, 400), color: P.ink3, align: "center" });
+    drawBrandCredit(ctx, "由 Bangumi Manager 排版生成", W / 2, top + 134, { font: F(18, SANS, 400), color: P.ink3, align: "center", markSize: 18 });
     return top + 190;
   }
 };
@@ -2450,7 +2479,12 @@ T.follow = {
     ctx.fillStyle = P.ink;
     ctx.fillRect(M, top, CW, 2);
     txt(ctx, fit(ctx, model.curatorName, F(20, SANS, 700), CW * 0.5), M, top + 46, { font: F(20, SANS, 700), color: P.ink });
-    txt(ctx, `${model.dateDot}　Bangumi Manager`, W - M, top + 46, { font: F(18, SANS, 500), color: P.ink2, align: "right" });
+    const followDate = `${model.dateDot}　`;
+    const followBrand = "Bangumi Manager";
+    const followFont = F(18, SANS, 500);
+    const brandW = 18 + 7 + measure(ctx, followBrand, followFont);
+    drawBrandCredit(ctx, followBrand, W - M, top + 46, { font: followFont, color: P.ink2, align: "right", markSize: 18 });
+    txt(ctx, followDate, W - M - brandW, top + 46, { font: followFont, color: P.ink3, align: "right" });
     return top + 96;
   }
 };
@@ -2574,6 +2608,11 @@ function revealInFolder(plugin, path) {
     }
   } catch (_) { /* fall through */ }
   try {
+    const bridge = penv().getStandaloneHostBridge && penv().getStandaloneHostBridge();
+    if (bridge && typeof bridge.showItemInFolder === "function") {
+      const full = app.vault.adapter && typeof app.vault.adapter.getFullPath === "function" ? app.vault.adapter.getFullPath(path) : "";
+      if (full && bridge.showItemInFolder(full)) return true;
+    }
     const electron = nodeMod("electron");
     const full = app.vault.adapter && typeof app.vault.adapter.getFullPath === "function" ? app.vault.adapter.getFullPath(path) : "";
     if (electron && electron.shell && full) {
@@ -2591,9 +2630,16 @@ async function copyBlobToClipboard(blob) {
     }
   } catch (_) { /* fall through */ }
   try {
+    const ab = await blob.arrayBuffer();
+    const bridge = penv().getStandaloneHostBridge && penv().getStandaloneHostBridge();
+    if (bridge && typeof bridge.clipboardWriteImagePng === "function") {
+      if (await bridge.clipboardWriteImagePng(new Uint8Array(ab))) {
+        return true;
+      }
+    }
     const electron = nodeMod("electron");
     if (electron && electron.clipboard && electron.nativeImage && typeof Buffer !== "undefined") {
-      const buf = Buffer.from(new Uint8Array(await blob.arrayBuffer()));
+      const buf = Buffer.from(new Uint8Array(ab));
       electron.clipboard.writeImage(electron.nativeImage.createFromBuffer(buf));
       return true;
     }

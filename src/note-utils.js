@@ -1,6 +1,8 @@
 const {
   tryRequireNode,
   isDesktopNodeAvailable,
+  isStandaloneDesktop,
+  getStandaloneHostBridge,
   normalizeUnicodeNfc,
   toSafeFileUrl,
   toMarkdownSafeFileUrl,
@@ -383,7 +385,7 @@ try {
 
 async function openLocalPathSafely(targetPath) {
   const raw = String(targetPath || "").trim();
-  if (!raw) return false;
+  if (!raw || /[\x00-\x1F\x7F]/.test(raw)) return false;
   if (!isDesktopNodeAvailable()) {
     return false;
   }
@@ -391,12 +393,22 @@ async function openLocalPathSafely(targetPath) {
   const normPath = pathMod ? pathMod.normalize(raw) : raw;
 
   try {
-    const shellNow = electronShell || tryRequireNode("electron")?.shell || null;
-    if (shellNow && typeof shellNow.openPath === "function") {
-      const errMsg = await shellNow.openPath(normPath);
-      if (!errMsg) return true;
+    const bridge = typeof getStandaloneHostBridge === "function" ? getStandaloneHostBridge() : null;
+    if (bridge && typeof bridge.openPath === "function") {
+      const ok = await bridge.openPath(normPath);
+      if (ok) return true;
     }
   } catch (e) {}
+
+  if (!isStandaloneDesktop()) {
+    try {
+      const shellNow = electronShell || tryRequireNode("electron")?.shell || null;
+      if (shellNow && typeof shellNow.openPath === "function") {
+        const errMsg = await shellNow.openPath(normPath);
+        if (!errMsg) return true;
+      }
+    } catch (e) {}
+  }
 
   try {
     const cp = tryRequireNode("child_process");
@@ -1191,201 +1203,58 @@ function updateFrontmatterField(content, fieldName, fieldValue) {
     : parsed.body + "\n" + fieldLine;
   return content.replace(parsed.full, () => "---\n" + newBody + "\n---");
 }
-function updateScoreFields(
-  content,
-  bangumiScore,
-  personalScore
-) {
-  const parsed = parseFrontmatter(
-    content
-  );
-
-  if (!parsed) {
-    return content;
-  }
-
-  const scoreFieldNames = [
-    "你在 BGM 上的评分",
-    "你在BGM上的评分",
-    "BGM\u7528\u6237\u8BC4\u5206",
-    "BGM \u7528\u6237\u8BC4\u5206",
-    "Bangumi\u7528\u6237\u8BC4\u5206",
-    "\u6211\u7684\u8BC4\u5206"
-  ];
-
-  const frontmatterLines =
-    parsed.body.split(/\r?\n/);
-
-  const cleanedFrontmatterLines =
-    frontmatterLines.filter((line) => {
-      const match = line.match(
-        /^\s*([^:]+?)\s*:/
-      );
-
-      if (!match) {
-        return true;
-      }
-
-      return !scoreFieldNames.includes(
-        match[1].trim()
-      );
-    });
-
-  const scoreFieldLines = [];
-
-  if (
-    bangumiScore !== null &&
-    bangumiScore !== undefined
-  ) {
-    scoreFieldLines.push(
-      "你在 BGM 上的评分: \"" +
-      String(bangumiScore)
-        .replace(/\\/g, "\\\\")
-        .replace(/"/g, '\\"') +
-      "\""
-    );
-  }
-
-  if (
-    personalScore !== null &&
-    personalScore !== undefined
-  ) {
-    scoreFieldLines.push(
-      "\u6211\u7684\u8BC4\u5206: \"" +
-      String(personalScore)
-        .replace(/\\/g, "\\\\")
-        .replace(/"/g, '\\"') +
-      "\""
-    );
-  }
-
-  const rebuiltFrontmatterLines = [];
-  let insertedFrontmatterScores = false;
-
-  for (const line of cleanedFrontmatterLines) {
-    rebuiltFrontmatterLines.push(
-      line
-    );
-
-    if (
-      !insertedFrontmatterScores &&
-      /^\s*BGM\s*\u8BC4\u5206\s*:/.test(line)
-    ) {
-      rebuiltFrontmatterLines.push(
-        ...scoreFieldLines
-      );
-      insertedFrontmatterScores = true;
-    }
-  }
-
-  if (
-    !insertedFrontmatterScores &&
-    scoreFieldLines.length > 0
-  ) {
-    rebuiltFrontmatterLines.push(
-      ...scoreFieldLines
-    );
-  }
-
-  const rebuiltFrontmatter =
-    "---\n" +
-    rebuiltFrontmatterLines.join("\n") +
-    "\n---";
-
-  let result = content.replace(
-    parsed.full,
-    () => rebuiltFrontmatter
-  );
-
-  const tableFieldNames = [
-    "你在 BGM 上的评分",
-    "你在BGM上的评分",
-    "BGM\u7528\u6237\u8BC4\u5206",
-    "BGM \u7528\u6237\u8BC4\u5206",
-    "Bangumi\u7528\u6237\u8BC4\u5206",
-    "\u6211\u7684\u8BC4\u5206"
-  ];
-
-  const contentLines =
-    result.split(/\r?\n/);
-
-  const cleanedContentLines =
-    contentLines.filter((line) => {
-      const match = line.match(
-        /^\|\s*([^|]+?)\s*\|/
-      );
-
-      if (!match) {
-        return true;
-      }
-
-      return !tableFieldNames.includes(
-        match[1].trim()
-      );
-    });
-
-  const tableLines = [];
-
-  if (
-    bangumiScore !== null &&
-    bangumiScore !== undefined
-  ) {
-    tableLines.push(
-      "| 你在 BGM 上的评分 | " +
-      String(bangumiScore) +
-      " |"
-    );
-  }
-
-  if (
-    personalScore !== null &&
-    personalScore !== undefined
-  ) {
-    tableLines.push(
-      "| \u6211\u7684\u8BC4\u5206 | " +
-      String(personalScore) +
-      " |"
-    );
-  }
-
-  const rebuiltContentLines = [];
-  let insertedTableScores = false;
-
-  for (const line of cleanedContentLines) {
-    rebuiltContentLines.push(
-      line
-    );
-
-    if (
-      !insertedTableScores &&
-      /^\|\s*BGM\s+\u8BC4\u5206\s*\|/.test(line)
-    ) {
-      rebuiltContentLines.push(
-        ...tableLines
-      );
-      insertedTableScores = true;
-    }
-  }
-
-  if (!insertedTableScores && tableLines.length > 0) {
-    // 兼容自定义动画笔记（信息表中不含「BGM 评分」行）：锚定插在参考评分 / 记录日期 / 观看状态之后，绝不掉到文件末尾
-    const fallbackAnchorRx = /^\|\s*(?:\u53C2\u8003\u8BC4\u5206|\u8BB0\u5F55\u65E5\u671F|\u89C2\u770B\u72B6\u6001)\s*\|/;
-    let anchorIdx = -1;
-    for (let i = 0; i < rebuiltContentLines.length; i++) {
-      if (fallbackAnchorRx.test(rebuiltContentLines[i])) {
-        anchorIdx = i;
-      }
-    }
-    if (anchorIdx >= 0) {
-      rebuiltContentLines.splice(anchorIdx + 1, 0, ...tableLines);
-      insertedTableScores = true;
-    }
-  }
-
-  return rebuiltContentLines.join(
-    "\n"
-  );
+// Legacy account scores are read-only fallbacks, never a public average.
+const LEGACY_USER_SCORES = ["你在 BGM 上的评分", "你在BGM上的评分", "BGM用户评分", "BGM 用户评分", "Bangumi用户评分"];
+function readScore(value) {
+  const n = Number(cleanValue(value));
+  return Number.isFinite(n) && n > 0 && n <= 10 ? n : null;
 }
+function resolvePersonalScore(fields = {}, cachedPersonal, cachedUser) {
+  const own = readScore(fields.我的评分);
+  if (own !== null) return own;
+  if (cleanValue(fields.我的评分已清除) === "是") return null;
+  return [cachedPersonal, ...LEGACY_USER_SCORES.map(k => fields[k]), cachedUser]
+    .map(readScore).find(v => v !== null) ?? null;
+}
+
+// Preserve legacy YAML and limit rewrites to the metadata table, never the review section.
+function scoreTable(content) {
+  const lines = content.split(/\r?\n/);
+  const key = line => line.match(/^(?:>\s*)?\|\s*(?:\*\*)?([^|*]+?)(?:\*\*)?\s*\|/)?.[1].trim();
+  const anchor = lines.findIndex(line => /^(BGM\s*(精确评分|评分|地址)|参考评分|记录日期|观看状态|中文名)$/.test(key(line)));
+  if (anchor < 0) return null;
+  let start = anchor, end = anchor + 1;
+  const row = /^(?:>\s*)?\|/;
+  while (start && row.test(lines[start-1])) start--;
+  while (end < lines.length && row.test(lines[end])) end++;
+  return {lines,key,start,end,anchor,table:lines.slice(start,end)};
+}
+function updateScoreFields(content, cachedUser, cachedPersonal, visible = true) {
+  const parsed = parseFrontmatter(content);
+  if (!parsed) return content;
+  const score = resolvePersonalScore(parsed.fields, cachedPersonal, cachedUser);
+  const text = score === null ? "未评分" : String(score);
+  const result = visible || score !== null ? updateFrontmatterField(content, "我的评分", text) : content;
+  const block = scoreTable(result);
+  if (!block) return result;
+  const {lines,table,key,anchor,start,end} = block;
+  const scoreRow = line => [...LEGACY_USER_SCORES, "我的评分"].includes(key(line));
+  const first = table.findIndex(scoreRow);
+  const next = table.filter(line => !scoreRow(line));
+  if (visible) next.splice(first < 0 ? anchor - start + 1 : first,0,(lines[anchor].match(/^>\s*/)?.[0] || "") + "| 我的评分 | " + text + " |");
+  lines.splice(start, end-start, ...next);
+  return lines.join(result.includes("\r\n") ? "\r\n" : "\n");
+}
+
+function writePersonalScore(content, score, visible = true) {
+  const value = readScore(score);
+  let next = updateFrontmatterField(content, "我的评分", value === null ? "未评分" : String(value));
+  if (value === null || parseFrontmatter(next)?.fields?.我的评分已清除 !== undefined) {
+    next = updateFrontmatterField(next, "我的评分已清除", value === null ? "是" : "否");
+  }
+  return updateScoreFields(next, null, null, visible);
+}
+
 function updateFolderLine(content, result) {
   const normalizedResult =
     typeof result === "string"
@@ -1826,26 +1695,9 @@ function rebuildScoreFrontmatter(
     : "";
 
   const scoreValues = {
-    BGM评分: bangumiScoreForDisplay,
-    "你在 BGM 上的评分": cleanValue(
-      oldFields["你在 BGM 上的评分"] ||
-      oldFields["你在BGM上的评分"] ||
-      oldFields.BGM用户评分 ||
-      oldFields["BGM 用户评分"] ||
-      oldFields.Bangumi用户评分
-    )
+    BGM评分: bangumiScoreForDisplay
   };
-
-  const managedFields = new Set([
-    "BGM评分",
-    "BGM 评分",
-    "BGM精确评分",
-    "你在 BGM 上的评分",
-    "你在BGM上的评分",
-    "BGM用户评分",
-    "BGM 用户评分",
-    "Bangumi用户评分"
-  ]);
+  const managedFields = new Set(["BGM评分", "BGM 评分", "BGM精确评分"]);
 
   const retainedLines = parsed.body
     .split(/\r?\n/)
@@ -1859,8 +1711,7 @@ function rebuildScoreFrontmatter(
     });
 
   const scoreLines = [
-    "BGM评分",
-    "你在 BGM 上的评分"
+    "BGM评分"
   ].filter((name) => {
     return Boolean(scoreValues[name]);
   }).map((name) => {
@@ -1910,60 +1761,21 @@ function rebuildScoreDisplay(
     parsed.fields.BGM评分
   );
 
-  const tableFieldNames = [
-    "BGM评分",
-    "BGM 评分",
-    "BGM精确评分"
-  ];
-
-  const cleanedLines = String(content || "")
-    .split(/\r?\n/)
-    .filter((line) => {
-      const match = line.match(
-        /^\|\s*([^|]+?)\s*\|/
-      );
-
-      return !match ||
-        !tableFieldNames.includes(
-          match[1].trim()
-        );
-    });
-
-  const tableRows = [];
-
+  const block = scoreTable(content);
+  if (!block) return content;
+  const {lines, table, key, start, end, anchor} = block;
+  const isScore = line => /^BGM\s*(精确)?评分$/.test(key(line));
+  const first = table.findIndex(isScore);
+  const next = table.filter(line => !isScore(line));
   if (bangumiScore) {
-    tableRows.push(
-      "| BGM 评分 | " +
-      formatScoreValue(
-        bangumiScore,
-        options.useBangumiPreciseScore === true
-          ? options.bangumiPreciseScoreDisplayDigits
-          : 1
-      ) +
-      " |"
-    );
+    const link = next.findIndex(line => /^BGM\s*地址$/.test(key(line)));
+    const at = link >= 0 ? link+1 : first >= 0 ? first : next.length;
+    const prefix = lines[anchor].match(/^>\s*/)?.[0] || "";
+    const score = formatScoreValue(bangumiScore, options.useBangumiPreciseScore ? options.bangumiPreciseScoreDisplayDigits : 1);
+    next.splice(at,0,prefix+"| BGM 评分 | "+score+" |");
   }
-
-  const rebuiltLines = [];
-  let inserted = false;
-
-  for (const line of cleanedLines) {
-    rebuiltLines.push(line);
-
-    if (
-      !inserted &&
-      /^\|\s*BGM\s+地址\s*\|/.test(line)
-    ) {
-      rebuiltLines.push(...tableRows);
-      inserted = true;
-    }
-  }
-
-  if (!inserted && tableRows.length) {
-    rebuiltLines.push(...tableRows);
-  }
-
-  return rebuiltLines.join("\n");
+  lines.splice(start,end-start,...next);
+  return lines.join(content.includes("\r\n") ? "\r\n" : "\n");
 }
 function synchronizeBangumiScoreFields(
   content,
@@ -2040,25 +1852,6 @@ function syncNoteCalloutFromFrontmatter(content) {
   if (parsed.fields["我的评分"] !== undefined) {
     const sc = cleanValue(parsed.fields["我的评分"]);
     updated = updateCalloutTableRow(updated, "我的评分", sc || "未评分");
-  }
-
-  const userBgmFieldVal =
-    parsed.fields["你在 BGM 上的评分"] ??
-    parsed.fields["你在BGM上的评分"] ??
-    parsed.fields["BGM用户评分"] ??
-    parsed.fields["BGM 用户评分"] ??
-    parsed.fields["Bangumi用户评分"];
-  if (userBgmFieldVal !== undefined) {
-    const sc = cleanValue(userBgmFieldVal) || "未评分";
-    updated = updateCalloutTableRow(updated, "你在 BGM 上的评分", sc);
-    updated = updateCalloutTableRow(updated, "你在BGM上的评分", sc);
-    updated = updateCalloutTableRow(updated, "BGM用户评分", sc);
-    updated = updateCalloutTableRow(updated, "BGM 用户评分", sc);
-    updated = updateCalloutTableRow(updated, "Bangumi用户评分", sc);
-    updated = updated.replace(
-      /^((?:>\s*)?\|\s*(?:\*\*)?)(?:BGM\s*用户评分|Bangumi\s*用户评分)((?:\*\*)?\s*\|)/gm,
-      "$1你在 BGM 上的评分$2"
-    );
   }
 
   if (parsed.fields["BGM评分"] !== undefined || parsed.fields["BGM 评分"] !== undefined) {
@@ -2826,34 +2619,16 @@ function inspectAndUpgradeAnimeNoteContent(content, options = {}) {
   let updated = source;
   const reasons = [];
 
-  // 1. 升级旧版评分字段别名（如 BGM用户评分 / BGM精确评分 -> 你在 BGM 上的评分）
-  const hasLegacyScoreField =
-    f0["BGM用户评分"] !== undefined ||
-    f0["BGM 用户评分"] !== undefined ||
-    f0["Bangumi用户评分"] !== undefined ||
-    f0["你在BGM上的评分"] !== undefined ||
-    f0["BGM精确评分"] !== undefined;
-  if (hasLegacyScoreField) {
-    const syncedScore = synchronizeBangumiScoreFields(updated, options);
-    if (syncedScore !== updated) {
-      updated = syncedScore;
-      reasons.push("统一旧版 Bangumi 评分字段命名");
-    }
+  // Legacy account scores are fallbacks only. Never treat the public precise score as personal.
+  if (f0.BGM精确评分 !== undefined) {
+    const synced = synchronizeBangumiScoreFields(updated, options);
+    if (updated !== synced) reasons.push("更新 Bangumi 大众评分显示");
+    updated = synced;
   }
-
-  // 2. 补齐「我的评分」属性与表格行（优先继承缓存评分）
-  let parsedNow = parseFrontmatter(updated);
-  if (parsedNow && parsedNow.fields && parsedNow.fields["我的评分"] === undefined) {
-    const cachedScore = String(options.cachedPersonalScore || "").trim();
-    const myScoreVal = cachedScore && cachedScore !== "未知" ? cachedScore : "未评分";
-    updated = updateFrontmatterField(updated, "我的评分", myScoreVal);
-    if (!/^\s*(?:>\s*)?\|\s*(?:\*\*)?我的评分(?:\*\*)?\s*\|/m.test(updated)) {
-      const anchorRe = /^(\s*(?:>\s*)?\|\s*(?:\*\*)?(?:你在\s*BGM\s*上的评分|BGM\s*评分)(?:\*\*)?\s*\|[^\r\n]*)$/m;
-      if (anchorRe.test(updated)) {
-        updated = updated.replace(anchorRe, `$1\n| 我的评分 | ${myScoreVal} |`);
-      }
-    }
-    reasons.push("补齐「我的评分」字段");
+  const unified = updateScoreFields(updated,null,options.cachedPersonalScore,options.showPersonalScore !== false);
+  if (unified !== updated) {
+    updated = unified;
+    reasons.push("统一「我的评分」字段与表格行");
   }
 
   // 3. 规范化「**已观看集数**：」加粗冒号位置（修复旧版 **已观看集数：** 冒号在星号内的问题）
@@ -2870,7 +2645,7 @@ function inspectAndUpgradeAnimeNoteContent(content, options = {}) {
   }
 
   // 4. 双向对齐 Frontmatter「下载路径」与正文「**本地文件夹**」链接
-  parsedNow = parseFrontmatter(updated);
+  const parsedNow = parseFrontmatter(updated);
   if (parsedNow && parsedNow.fields) {
     const fmDlRaw = cleanValue(parsedNow.fields["下载路径"]);
     const fmHasRealPath = Boolean(fmDlRaw && fmDlRaw !== "无" && fmDlRaw !== "未设置");
@@ -3113,6 +2888,7 @@ module.exports = {
   getLocalStatusText,
   updateFrontmatterField,
   updateScoreFields,
+  resolvePersonalScore, readScore, writePersonalScore, LEGACY_USER_SCORES,
   rebuildScoreDisplay,
   synchronizeBangumiScoreFields,
   formatScoreValue,

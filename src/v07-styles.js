@@ -4,7 +4,7 @@
  * 或在插件 onload 中单独注入一个 <style id="bangumi-v07-style">。
  */
 function getV07Styles() {
-  const parts = [require("./v07-styles-base.js"), require("./v07-styles-stage.js")];
+  const parts = [require("./v07-styles-base.js"), require("./v07-styles-stage.js"), require("./score-comments-styles.js")];
   try {
     const { ROXY_V8_CSS } = require("./v07-roxy-art.js");
     if (ROXY_V8_CSS) parts.push(ROXY_V8_CSS);

@@ -39,6 +39,7 @@ const {
   formatDayLabel, formatClock, WEEKDAY_CN, DAY_MS, clamp
 } = require("./v07-core.js");
 const { applyTheme } = require("./v07-themes.js");
+const { isStandaloneDesktop } = require("./platform-env.js");
 const { renderFeed, deriveGameEvents } = require("./v07-history.js");
 const { renderRandomPicker } = require("./v07-random-pick.js");
 const { menuItem } = require("./v07-lists.js");
@@ -953,7 +954,9 @@ function renderGameStage(host, ctx) {
           ? button(trackerStatus && trackerStatus.running ? "离线记录 · 运行中" : "离线记录", {
               icon: "clock",
               cls: trackerStatus && trackerStatus.running ? "is-tracker-on" : "",
-              title: "配置脱离 Obsidian 的轻量后台游玩时长记录、开机自启与手动同步",
+              title: isStandaloneDesktop()
+                ? "配置轻量离线后台游玩时长记录、开机自启与手动同步"
+                : "配置脱离 Obsidian 的轻量后台游玩时长记录、开机自启与手动同步",
               onClick: (e) => openPlaytimeTrackerPopover(e.currentTarget)
             })
           : null,
@@ -1182,7 +1185,9 @@ function renderGameStage(host, ctx) {
         const liveArr = Array.isArray(st && st.activeGames) ? st.activeGames : [];
 
         const statusHeadText = !isWin
-          ? "当前系统支持在 Obsidian 开启期间自动记录时长"
+          ? (isStandaloneDesktop()
+              ? "当前系统支持在桌面端开启期间自动记录时长"
+              : "当前系统支持在 Obsidian 开启期间自动记录时长")
           : st.running
             ? `后台守卫运行中 · 约 ${st.workingSetMB || 4} MB 内存 · 0 显存`
             : st.installed
@@ -1233,7 +1238,9 @@ function renderGameStage(host, ctx) {
             statusCard,
             toggleRow({
               label: "自动记录外部启动的游戏",
-              hint: "与侧边手札独立：即使关掉侧边浮窗，在 Obsidian 开启期间也能自动记时长",
+              hint: isStandaloneDesktop()
+                ? "与侧边手札独立：即使关掉侧边浮窗，在桌面端开启期间也能自动记时长"
+                : "与侧边手札独立：即使关掉侧边浮窗，在 Obsidian 开启期间也能自动记时长",
               checked: cfg.autoTrackExternalGames !== false,
               onChange: async (v) => {
                 await ctx.playtimeTracker.updateSettings({ autoTrackExternalGames: v });
@@ -1242,8 +1249,10 @@ function renderGameStage(host, ctx) {
             }),
             isWin
               ? toggleRow({
-                  label: "脱离 Obsidian 后台守卫（Windows）",
-                  hint: "关闭 Obsidian 期间照常记录，玩到一半或玩完打开即同步；无窗口、0 显存、仅占约 3–8 MB 内存",
+                  label: isStandaloneDesktop() ? "独立离线后台守卫（Windows）" : "脱离 Obsidian 后台守卫（Windows）",
+                  hint: isStandaloneDesktop()
+                    ? "关闭桌面端期间照常记录，玩到一半或玩完打开即同步；无窗口、0 显存、仅占约 3–8 MB 内存"
+                    : "关闭 Obsidian 期间照常记录，玩到一半或玩完打开即同步；无窗口、0 显存、仅占约 3–8 MB 内存",
                   checked: Boolean(cfg.backgroundWatcherEnabled || (st && st.running)),
                   onChange: async (v) => {
                     showErr("");
@@ -1261,7 +1270,9 @@ function renderGameStage(host, ctx) {
             isWin && (cfg.backgroundWatcherEnabled || (st && st.running))
               ? toggleRow({
                   label: "随 Windows 开机自动启动",
-                  hint: "写入当前用户启动项（免管理员），重启电脑未开 Obsidian 也能记录；关闭即清理启动项",
+                  hint: isStandaloneDesktop()
+                    ? "写入当前用户启动项（免管理员），重启电脑未开桌面端也能记录；关闭即清理启动项"
+                    : "写入当前用户启动项（免管理员），重启电脑未开 Obsidian 也能记录；关闭即清理启动项",
                   checked: Boolean(st && st.autoStartRegistered),
                   onChange: async (v) => {
                     showErr("");

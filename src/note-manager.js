@@ -62,7 +62,7 @@ async function saveCustomCoverFromUrl(app, coverFolder, titleHint, remoteUrl) {
       url: cleanUrl,
       method: "GET",
       headers: {
-        "User-Agent": "Curelove/bangumi-manager (https://github.com/Curelove/bangumi-manager)"
+        "User-Agent": "Curelove/Roxymi (https://github.com/Curelove/Roxymi)"
       },
       throw: true
     });
@@ -178,7 +178,7 @@ async function saveCoverLocally(app, coverFolder, subjectId, remoteUrl, fallback
         url: candidateUrl,
         method: "GET",
         headers: {
-          "User-Agent": "Curelove/bangumi-manager (https://github.com/Curelove/bangumi-manager)"
+          "User-Agent": "Curelove/Roxymi (https://github.com/Curelove/Roxymi)"
         },
         throw: true
       });
@@ -381,9 +381,9 @@ function buildNoteContent(info, options = {}) {
       : info.personalScore !== undefined && info.personalScore !== null && String(info.personalScore).trim() !== ""
       ? String(info.personalScore).trim()
       : "";
-  const personalScoreNum = cleanPersonalScoreRaw ? Number(cleanPersonalScoreRaw) : NaN;
+  const personalScoreNum = require("./note-utils.js").readScore(cleanPersonalScoreRaw) ?? require("./note-utils.js").readScore(info.userRating);
   const personalScoreText =
-    Number.isFinite(personalScoreNum) && personalScoreNum >= 0
+    Number.isFinite(personalScoreNum)
       ? String(personalScoreNum)
       : "\u672A\u8BC4\u5206";
   const cleanMediaType = String(info.type || info.mediaFormat || "").trim();
@@ -535,22 +535,8 @@ function buildNoteContent(info, options = {}) {
     }
   }
 
-  const showBangumiUserScore =
-    options.showBangumiUserScore !== false && (!isCustom || hasBgmUrl);
-
   const showPersonalScore =
     options.showPersonalScore !== false;
-
-  if (showBangumiUserScore) {
-    addYamlField(
-      yaml,
-      "你在 BGM 上的评分",
-      info.userRating === null ||
-        info.userRating === undefined
-        ? "\u672A\u8BC4\u5206"
-        : info.userRating
-    );
-  }
 
   if (showPersonalScore || personalScoreText !== "\u672A\u8BC4\u5206") {
     addYamlField(
@@ -753,20 +739,7 @@ function buildNoteContent(info, options = {}) {
     );
   }
 
-  if (showBangumiUserScore) {
-    yaml.push(
-      "| 你在 BGM 上的评分 | " +
-      (
-        info.userRating === null ||
-        info.userRating === undefined
-          ? "\u672A\u8BC4\u5206"
-          : info.userRating
-      ) +
-      " |"
-    );
-  }
-
-  if (showPersonalScore || personalScoreText !== "\u672A\u8BC4\u5206") {
+  if (showPersonalScore) {
     yaml.push(
       "| \u6211\u7684\u8BC4\u5206 | " + personalScoreText + " |"
     );

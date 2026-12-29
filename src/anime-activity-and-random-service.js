@@ -262,14 +262,29 @@ async function launchPickedAnimeEpisode(plugin, pickResult) {
 
 function parseLooseTimestampMs(raw) {
   if (!raw) return 0;
-  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    if (raw >= 19700101 && raw <= 21001231 && Math.floor(raw) === raw) {
+      return parseLooseTimestampMs(String(raw));
+    }
+    return raw;
+  }
   const str = String(raw).trim();
   if (!str) return 0;
+  const m8 = str.match(/^(\d{4})(\d{2})(\d{2})$/);
+  if (m8) {
+    const dt = new Date(Number(m8[1]), Number(m8[2]) - 1, Number(m8[3]), 12, 0, 0);
+    return Number.isNaN(dt.getTime()) ? 0 : dt.getTime();
+  }
+  const ymdOnly = str.match(/^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/);
+  if (ymdOnly) {
+    const dt = new Date(Number(ymdOnly[1]), Number(ymdOnly[2]) - 1, Number(ymdOnly[3]), 12, 0, 0);
+    return Number.isNaN(dt.getTime()) ? 0 : dt.getTime();
+  }
   const direct = Date.parse(str.replace(/\./g, "-").replace(/年/g, "-").replace(/月/g, "-").replace(/日/g, ""));
   if (Number.isFinite(direct) && direct > 0) return direct;
   const ymd = str.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
   if (ymd) {
-    const dt = new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]), 20, 0, 0);
+    const dt = new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]), 12, 0, 0);
     return dt.getTime();
   }
   return 0;
@@ -334,8 +349,13 @@ function buildMergedAnimeActivityFeed(plugin, items, maxCount = 80) {
   const merged = [];
   const seenKeys = new Set();
 
+  const BG_TYPES = new Set(["download", "sync", "rating_sync", "local_status"]);
+  let hasRealExplicitLog = false;
+
   for (const ev of explicitLog) {
     if (!ev || !ev.animeName) continue;
+    if (BG_TYPES.has(String(ev.type || "").toLowerCase())) continue;
+    hasRealExplicitLog = true;
     const matchedItem = (ev.filePath && itemByPath.get(ev.filePath)) || itemByName.get(ev.animeName) || null;
     const ts = Number(ev.timestamp) || 0;
     const dayBucket = ts ? new Date(ts).toISOString().slice(0, 10) : "";
@@ -355,16 +375,16 @@ function buildMergedAnimeActivityFeed(plugin, items, maxCount = 80) {
     });
   }
 
-  // Synthesize historical footprints from existing notes & reviews so users immediately see rich history
+  // Synthesize historical footprints from explicit review dates (and recordDate only when no real log exists; NEVER from OS mtime)
   for (const item of Array.isArray(items) ? items : []) {
     if (!item || !item.name) continue;
     const fp = item.file && item.file.path ? item.file.path : "";
 
-    // 1) Reviews inside note
+    // 1) Reviews inside note (explicit dates only, never file.stat.mtime)
     if (Array.isArray(item.reviews)) {
       for (const rev of item.reviews) {
         if (!rev || !rev.content) continue;
-        const rTs = parseLooseTimestampMs(rev.createdAt || rev.updatedAt) || (item.file && item.file.stat ? item.file.stat.mtime : 0);
+        const rTs = parseLooseTimestampMs(rev.createdAt || rev.updatedAt || rev.date);
         if (!rTs) continue;
         const dayBucket = new Date(rTs).toISOString().slice(0, 10);
         const dedupKey = `review|${fp || item.name}|${dayBucket}|${String(rev.scope || "")}`;
@@ -387,10 +407,9 @@ function buildMergedAnimeActivityFeed(plugin, items, maxCount = 80) {
       }
     }
 
-    // 2) Note record date / recent watch state
-    const recTs =
-      parseLooseTimestampMs(item.recordDate) ||
-      (item.file && item.file.stat ? (item.file.stat.mtime || item.file.stat.ctime) : 0);
+    // 2) Note record date fallback (only when vault has zero real activity log, never raw file.stat.mtime)
+    if (hasRealExplicitLog) continue;
+    const recTs = parseLooseTimestampMs(item.recordDate);
     if (recTs > 0) {
       const dayBucket = new Date(recTs).toISOString().slice(0, 10);
       const inferredType =

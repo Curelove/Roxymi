@@ -1,6 +1,6 @@
 {
   "name": "bangumi-manager",
-  "version": "1.1.2",
+  "version": "1.2.0-beta.1",
   "private": true,
   "description": "Bangumi anime note manager for Obsidian.",
   "scripts": {
@@ -11,6 +11,7 @@
     "esbuild": "0.25.12"
   },
   "dependencies": {
+    "@pixiv/three-vrm": "^3.6.1",
     "three": "^0.186.1"
   }
 }

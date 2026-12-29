@@ -20,6 +20,7 @@ const {
   tryRequireNode,
   isDesktopNodeAvailable,
   isMobileEnv,
+  isStandaloneDesktop,
   pickNativeFilesOnDesktop,
   normalizeVaultRelPath,
   posixJoin,
@@ -471,7 +472,7 @@ async function prepareCueFlashcardMedia(plugin, ctx = {}) {
 
 async function exportCueToObsidianFlashcard(plugin, ctx = {}) {
   if (!plugin?.app?.vault) {
-    return { ok: false, error: "当前无法访问 Obsidian 笔记库" };
+    return { ok: false, error: isStandaloneDesktop() ? "当前无法访问本地档案库" : "当前无法访问 Obsidian 笔记库" };
   }
   const cfg = ensureSubtitleLearningSettings(plugin);
   const animeName = String(ctx.animeName || ctx.item?.name || "未命名动画").trim();
@@ -1823,7 +1824,7 @@ function openEpisodeSubtitleTimelineModal(plugin, item = null, opts = {}) {
         const rows = this.getCurrentVisibleRows().filter((r) => this.selectedCueIds.has(this.makeCueKey(r, r.episode, r.videoPath)));
         const mdBtn = right.createEl("button", { cls: "bm11-sbtn is-primary", attr: { type: "button" } });
         mdBtn.appendChild(subIcon("note", 13));
-        mdBtn.createSpan({ text: `导出 Obsidian 闪卡 (${rows.length})` });
+        mdBtn.createSpan({ text: isStandaloneDesktop() ? `导出 Markdown 闪卡 (${rows.length})` : `导出 Obsidian 闪卡 (${rows.length})` });
         mdBtn.onclick = () => this.handleExportFlashcards(rows, "obsidian");
 
         const ankiBtn = right.createEl("button", { cls: "bm11-sbtn is-gold", attr: { type: "button" } });
@@ -1972,7 +1973,12 @@ function openEpisodeSubtitleTimelineModal(plugin, item = null, opts = {}) {
         if (learnCfg.enabled) {
           const cardBtn = acts.createEl("button", {
             cls: "bm11-sbtn is-gold",
-            attr: { type: "button", title: "导出为 Obsidian 闪卡或直推本机 AnkiConnect" }
+            attr: {
+              type: "button",
+              title: isStandaloneDesktop()
+                ? "导出为 Markdown 闪卡或直推本机 AnkiConnect"
+                : "导出为 Obsidian 闪卡或直推本机 AnkiConnect"
+            }
           });
           cardBtn.appendChild(subIcon("cards", 12));
           cardBtn.createSpan({ text: "制卡" });
@@ -1990,7 +1996,7 @@ function openEpisodeSubtitleTimelineModal(plugin, item = null, opts = {}) {
                     await fn();
                   };
                 };
-                mk("note", "导出 Obsidian Markdown 闪卡", () => this.handleExportFlashcards([rowCtx], "obsidian"));
+                mk("note", isStandaloneDesktop() ? "导出 Markdown 闪卡" : "导出 Obsidian Markdown 闪卡", () => this.handleExportFlashcards([rowCtx], "obsidian"));
                 mk("cards", `直推本机 Anki（${learnCfg.ankiDeckName}）`, () => this.handleExportFlashcards([rowCtx], "anki"));
               },
               { width: 248, alignRight: true, title: "制作台词学习闪卡" }

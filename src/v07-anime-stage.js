@@ -27,7 +27,9 @@ const {
   emptyState,
   applyAmbient,
   platformInfo,
+  formatShortDate,
   formatRelative,
+  liveRelativeTimeEl,
   toDate,
   WEEKDAY_CN,
   motionTier,
@@ -38,6 +40,7 @@ const { renderRoxyHandbookCard } = require("./v07-roxy-art.js");
 const { mountRoxyPanelRig, unwrapRoxyPanelSlot } = require("./v08-roxy-live-rig.js");
 const { isMobileEnv } = require("./platform-env.js");
 const { renderFeed, normalizeEvents } = require("./v07-history.js");
+const continueWatchingSort = require("./continue-watching-sort.js");
 const { renderRandomPicker } = require("./v07-random-pick.js");
 const { renderLiveRooms } = require("./v07-live-rooms.js");
 const { renderLists, menuItem } = require("./v07-lists.js");
@@ -62,7 +65,9 @@ function bgmScore(it) {
 
 function myScore(it) {
   const v = it.personalScore;
-  return v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v);
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 && n <= 10 ? n : null;
 }
 
 function epInfo(item, local) {
@@ -890,9 +895,13 @@ function renderAnimeStage(host, ctx) {
   applyTheme(themeRoot, ctx.appearance);
   const appearance = ctx.appearance || {};
 
-  // 最近活动时间：事件优先，其次笔记修改时间
-  const lastActive = new Map();
-  const activity = (it) => lastActive.get(getKey(it)) || (it.file && it.file.stat && it.file.stat.mtime) || 0;
+  // 最近真实用户活动时间：仅采信非 derived 真实事件、点击播放、媒体断点、显式手札日期或收录日期（绝不使用文件 OS mtime）
+  let realActivityMap = new Map();
+  const getItemActivityInfo = (it) =>
+    typeof ctx.getLastUserActivity === "function"
+      ? ctx.getLastUserActivity(it, realActivityMap)
+      : continueWatchingSort.getLastUserActivityInfo(null, it, realActivityMap);
+  const activity = (it) => Number(getItemActivityInfo(it).ts) || 0;
 
   let watchingPool = [];
   let downloadedPool = [];
@@ -969,10 +978,13 @@ function renderAnimeStage(host, ctx) {
   ];
 
   const recomputePools = (preserveHeroKey = true) => {
-    lastActive.clear();
-    for (const ev of events) if (ev.key && !lastActive.has(ev.key)) lastActive.set(ev.key, ev._d.getTime());
+    realActivityMap = continueWatchingSort.buildRealActivityEventMap(events);
 
-    watchingPool = items.filter((it) => it.state === "在看").sort((a, b) => activity(b) - activity(a));
+    const watchingRaw = items.filter((it) => it.state === "在看");
+    watchingPool =
+      typeof ctx.sortContinueWatching === "function"
+        ? ctx.sortContinueWatching(watchingRaw, events)
+        : continueWatchingSort.sortContinueWatchingItems(watchingRaw, { events });
 
     downloadedPool = items
       .filter((it) => {
@@ -1199,58 +1211,14 @@ function renderAnimeStage(host, ctx) {
 
   let applyItemMutation = () => {};
 
-  const openRatingPopover = (anchorBtn, item, onUpdated) => {
-    const cur = myScore(item);
-    popover(
-      anchorBtn,
-      (box, close) => {
-        const valSpan = h("span.bm7-rate-val", { text: cur !== null ? `${cur.toFixed(1)} 分` : "未打分" });
-        const wrap = h("div.bm7-rate-box", [
-          h("div.bm7-rate-head", [
-            h("span.bm7-pop-title", { style: { padding: "0" }, text: "我的评分（1–10 分）" }),
-            valSpan
-          ]),
-          h(
-            "div.bm7-rate-stars",
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) =>
-              h("button.bm7-rate-chip", {
-                cls: cur !== null && Math.round(cur) === n ? "is-active" : "",
-                attr: { type: "button" },
-                text: String(n),
-                on: {
-                  mouseenter: () => {
-                    valSpan.textContent = `${n}.0 分`;
-                  },
-                  mouseleave: () => {
-                    valSpan.textContent = cur !== null ? `${cur.toFixed(1)} 分` : "未打分";
-                  },
-                  click: async () => {
-                    close();
-                    const seqBefore = mutationSeq;
-                    if (actions.setScore) await actions.setScore(item, n);
-                    item.personalScore = n;
-                    if (mutationSeq === seqBefore) applyItemMutation(item, { score: n });
-                    else if (onUpdated) onUpdated();
-                  }
-                }
-              })
-            )
-          ),
-          cur !== null
-            ? menuItem("close", "清除我的评分", async () => {
-                close();
-                const seqBefore = mutationSeq;
-                if (actions.setScore) await actions.setScore(item, "");
-                item.personalScore = null;
-                if (mutationSeq === seqBefore) applyItemMutation(item, { score: null });
-                else if (onUpdated) onUpdated();
-              })
-            : null
-        ]);
-        box.appendChild(wrap);
-      },
-      { width: 258, alignRight: true }
-    );
+  const getScoreSyncHintSafe = (item) =>
+    typeof ctx.getScoreSyncHint === "function" ? ctx.getScoreSyncHint(item) : null;
+
+  const openRatingPopover = (anchor, item) => {
+    const seq = mutationSeq;
+    actions.openScore?.(item, anchor, score => {
+      if (mutationSeq === seq) applyItemMutation(item, {score});
+    });
   };
 
   const openHeroMoreMenu = (anchorBtn, item, info, local, bgmUrl, watchMeta, onUpdated, resumeInfo = null) => {
@@ -1258,6 +1226,13 @@ function renderAnimeStage(host, ctx) {
       anchorBtn,
       (box, close) => {
         box.appendChild(h("div.bm7-pop-title", { text: `《${item.name}》操作` }));
+
+        if (actions.openComments && /^[1-9]\d*$/.test(item.subjectId) && !item.isSamplePreviewItem) {
+          box.appendChild(menuItem("message", "大家在说 · Bangumi 短评", () => {
+            close();
+            actions.openComments(item, anchorBtn);
+          }));
+        }
 
         if (resumeInfo && info.next && info.hasLocalNext && actions.play) {
           box.appendChild(
@@ -1496,16 +1471,18 @@ function renderAnimeStage(host, ctx) {
 
   const syncPlateBadges = (plateEl, pScore, pubScore, item) => {
     let myBadge = plateEl.querySelector(":scope > .bm7-hero-myscore");
-    if (pScore !== null) {
-      if (!myBadge) {
-        myBadge = h("span.bm7-hero-myscore");
-        plateEl.appendChild(myBadge);
-      }
-      myBadge.title = `我的评分 ${pScore.toFixed(1)}`;
-      myBadge.textContent = `★ ${pScore.toFixed(1)}`;
-    } else if (myBadge) {
-      myBadge.remove();
+    if (!myBadge) {
+      myBadge = h("button.bm7-hero-myscore", {attr:{type:"button","aria-haspopup":"dialog"}});
+      myBadge.onclick = e => {
+        e.stopPropagation();
+        openRatingPopover(myBadge, plateEl._heroItem || item);
+      };
+      plateEl.appendChild(myBadge);
     }
+    myBadge.classList.toggle("is-empty", pScore === null);
+    myBadge.title = pScore === null ? "给这部动画打分" : "修改我的评分 " + pScore.toFixed(1);
+    myBadge.setAttribute("aria-label", myBadge.title);
+    myBadge.replaceChildren(icon("star", 13), pScore === null ? "无" : pScore.toFixed(1));
 
     const pref =
       item && typeof ctx.getPreferredRating === "function" ? ctx.getPreferredRating(item) : null;
@@ -2216,7 +2193,7 @@ function renderAnimeStage(host, ctx) {
       const pScore = myScore(item);
       const reviewsList = Array.isArray(item.reviews) ? item.reviews : [];
       const lastReview = reviewsList.length ? reviewsList[reviewsList.length - 1] : null;
-      const lastAt = activity(item);
+      const lastActInfo = getItemActivityInfo(item);
 
       // 100% 诚实按钮标签（最多 2 个直露文字按钮，严禁将 Bangumi 条目页标为“去网页看第 X 集”）
       const buildMarkNextBtn = (isPrimary) =>
@@ -2281,8 +2258,18 @@ function renderAnimeStage(host, ctx) {
             title: hasResume
               ? `从上次观看断点 ${resumeInfo.formattedTime} 继续播放（在「⋯」菜单可选择从头播放）`
               : `使用本地播放器播放第 ${info.next} 集`,
-            onClick: () =>
-              actions.play(item, local, info.next, hasResume ? { timestamp: resumeInfo.formattedTime, sourceRoot: themeRoot } : { sourceRoot: themeRoot })
+            onClick: async () => {
+              const res = await actions.play(
+                item,
+                local,
+                info.next,
+                hasResume ? { timestamp: resumeInfo.formattedTime, sourceRoot: themeRoot } : { sourceRoot: themeRoot }
+              );
+              if (res && res.ok) {
+                recomputePools(true);
+                renderHero();
+              }
+            }
           }
         );
         secondaryBtn = buildMarkNextBtn(false);
@@ -2297,20 +2284,25 @@ function renderAnimeStage(host, ctx) {
           variant: "primary",
           cls: "bm11-play-main",
           title: watchActionPreview?.canDirectLaunch
-            ? `点击直接观看第 ${info.next} 集（右侧「换源」可切换平台、客户端或云盘）`
+            ? `点击直接观看第 ${info.next} 集（右侧「观看方式」可选平台、客户端或云盘）`
             : `点击选择观看第 ${info.next} 集的方式`,
-          onClick: (e) =>
-            actions.play(item, local, info.next, {
+          onClick: async (e) => {
+            const res = await actions.play(item, local, info.next, {
               triggerBtn: e.currentTarget,
               sourceRoot: themeRoot
-            })
+            });
+            if (res && res.ok) {
+              recomputePools(true);
+              renderHero();
+            }
+          }
         });
         onlineSwitchBtnRef = h(
           "button.bm11-switch-btn",
           {
             attr: {
               type: "button",
-              title: "切换观看方式（B站 / 动画疯 / Animeko / Kazumi / 私有云盘）",
+              title: "观看方式：B站网页搜索、流媒体、客户端与云盘",
               "data-stage-action": "switch-watch-source"
             },
             on: {
@@ -2325,7 +2317,7 @@ function renderAnimeStage(host, ctx) {
               }
             }
           },
-          [h("span", { text: "换源" }), icon("chevronDown", 12)]
+          [h("span", { text: "观看方式" }), icon("chevronDown", 12)]
         );
         primaryBtn = h("div.bm11-play-cluster", [onlineMainBtnRef, onlineSwitchBtnRef]);
         secondaryBtn = buildMarkNextBtn(false);
@@ -2379,10 +2371,15 @@ function renderAnimeStage(host, ctx) {
         isQuipOpen ? "is-active" : ""
       );
 
+      const rateSyncHint = getScoreSyncHintSafe(item);
+      const rateBtnTitle =
+        pScore !== null
+          ? `我的评分 ${pScore.toFixed(1)} 分（点击修改${rateSyncHint?.shortHint ? ` · ${rateSyncHint.shortHint}` : ""}）`
+          : `给这部作品打分${rateSyncHint?.shortHint ? `（${rateSyncHint.shortHint}）` : ""}`;
       const rateBtn = iconButton(
         "star",
-        pScore !== null ? `我的评分 ${pScore.toFixed(1)} 分（点击修改）` : "给这部作品打分",
-        (e) => openRatingPopover(e.currentTarget, item, () => paintHero({ inPlace: true })),
+        rateBtnTitle,
+        (e) => openRatingPopover(e.currentTarget, item),
         pScore !== null ? "is-active" : ""
       );
 
@@ -2601,10 +2598,33 @@ function renderAnimeStage(host, ctx) {
           activeScene === "downloaded" && local && (local.latestUnwatchedTimeMs || local.latestFileTimeMs)
             ? h("span", [
                 icon("download", 13),
-                `最新入库 ${formatRelative(toDate(local.latestUnwatchedTimeMs || local.latestFileTimeMs))}`
+                liveRelativeTimeEl(local.latestUnwatchedTimeMs || local.latestFileTimeMs, {
+                  prefix: "最新入库 ",
+                  titlePrefix: "最新剧集入库于 "
+                })
               ])
             : null,
-          lastAt ? h("span", [icon("clock", 13), `上次更新 ${formatRelative(toDate(lastAt))}`]) : null,
+          lastActInfo.ts > 0
+            ? lastActInfo.kind === "record_date"
+              ? h(
+                  "span",
+                  { attr: { title: "尚无近期观看或改档记录，显示笔记收录日期" } },
+                  [icon("clock", 13), `收录于 ${formatShortDate(toDate(lastActInfo.ts))}`]
+                )
+              : lastActInfo.dateOnly
+              ? h(
+                  "span",
+                  { attr: { title: `最近手札日期：${formatShortDate(toDate(lastActInfo.ts))}` } },
+                  [icon("clock", 13), `上次更新 ${formatShortDate(toDate(lastActInfo.ts))}`]
+                )
+              : h("span", [
+                  icon("clock", 13),
+                  liveRelativeTimeEl(lastActInfo.ts, {
+                    prefix: "上次更新 ",
+                    titlePrefix: "上次播放或改档："
+                  })
+                ])
+            : null,
           lastReview && (lastReview.text || lastReview.content)
             ? h("span.bm7-hero-quote", {
                 text: `「${String(lastReview.text || lastReview.content).replace(/\s+/g, " ").trim().slice(0, 52)}」`,
@@ -2841,6 +2861,7 @@ function renderAnimeStage(host, ctx) {
     getItems: () => items,
     getEvents: () => events,
     getCover,
+    getItemActivityTs: (it) => activity(it),
     lensMode: ctx.lensMode,
     onLensModeChange: ctx.onLensModeChange,
     lensPage: ctx.lensPage,

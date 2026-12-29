@@ -12,7 +12,11 @@ const {
   isMobileEnv,
   isIosEnv,
   openExternalUrlInSystemBrowser,
+  openExternalUriCrossPlatform,
   openExternalSchemeWithFallback,
+  revealItemInFolderCrossPlatform,
+  trashLocalPathCrossPlatform,
+  readShortcutLinkCrossPlatform,
   isDesktopNodeAvailable,
   toExternalLocalMediaUrl,
   crossPlatformPath: path,
@@ -178,13 +182,9 @@ async function revealLocalFileInExplorer(plugin, rawPath) {
   }
   const abs = resolveLocalFileAbsolutePath(plugin, rawPath);
   if (!abs) return false;
-  try {
-    const electron = tryRequireNode("electron");
-    if (electron?.shell && fs.existsSync(abs) && typeof electron.shell.showItemInFolder === "function") {
-      electron.shell.showItemInFolder(abs);
-      return true;
-    }
-  } catch (_) {}
+  if (revealItemInFolderCrossPlatform(abs)) {
+    return true;
+  }
   const parentDir = fs.existsSync(abs) && fs.statSync(abs).isDirectory() ? abs : path.dirname(abs);
   return await openLocalPathSafely(parentDir);
 }
@@ -246,13 +246,12 @@ async function moveLocalFileToTrashSafely(plugin, rawPath) {
     }
   } catch (_) {}
 
-  // 2. 尝试通过 Electron shell.trashItem 移入系统回收站
+  // 2. 尝试通过独立桌面桥接或 Electron shell.trashItem 移入系统回收站
   try {
-    const electron = tryRequireNode("electron");
-    if (electron?.shell && typeof electron.shell.trashItem === "function" && fs.existsSync(abs)) {
-      await electron.shell.trashItem(abs);
-      if (!fs.existsSync(abs)) {
-        return { existed: true, deleted: true, absPath: abs, method: "electron-trash" };
+    if (fs.existsSync(abs)) {
+      const trashRes = await trashLocalPathCrossPlatform(abs);
+      if (trashRes?.ok && !fs.existsSync(abs)) {
+        return { existed: true, deleted: true, absPath: abs, method: trashRes.method || "electron-trash" };
       }
     }
   } catch (_) {}
@@ -6231,16 +6230,7 @@ function launchLocalGameProcess(plugin, game, onSessionEnd) {
   };
 
   const startManualProtocolTimer = (uriTarget, viaLabel = "启动器") => {
-    try {
-      const electron = tryRequireNode("electron");
-      if (electron?.shell && typeof electron.shell.openExternal === "function") {
-        electron.shell.openExternal(uriTarget);
-      } else {
-        window.open(uriTarget);
-      }
-    } catch (_) {
-      window.open(uriTarget);
-    }
+    openExternalUriCrossPlatform(uriTarget);
     try {
       const gs = require("./game-stats-and-groups-service.js");
       if (!gs.getActiveGameTimer(plugin, game.id)) {
@@ -6293,19 +6283,16 @@ function launchLocalGameProcess(plugin, game, onSessionEnd) {
   if (extLower === ".lnk") {
     let resolvedTarget = "";
     try {
-      const electron = tryRequireNode("electron");
-      if (electron?.shell && typeof electron.shell.readShortcutLink === "function") {
-        const linkInfo = electron.shell.readShortcutLink(exePath);
-        if (linkInfo && linkInfo.target && fs.existsSync(linkInfo.target)) {
-          resolvedTarget = path.normalize(linkInfo.target);
-          if (linkInfo.cwd && fs.existsSync(linkInfo.cwd)) {
-            launchCwd = path.normalize(linkInfo.cwd);
-          } else {
-            launchCwd = path.dirname(resolvedTarget);
-          }
-          if (linkInfo.args) {
-            shortcutExtraArgs = String(linkInfo.args).trim().split(/\s+/).filter(Boolean);
-          }
+      const linkInfo = readShortcutLinkCrossPlatform(exePath);
+      if (linkInfo && linkInfo.target && fs.existsSync(linkInfo.target)) {
+        resolvedTarget = path.normalize(linkInfo.target);
+        if (linkInfo.cwd && fs.existsSync(linkInfo.cwd)) {
+          launchCwd = path.normalize(linkInfo.cwd);
+        } else {
+          launchCwd = path.dirname(resolvedTarget);
+        }
+        if (linkInfo.args) {
+          shortcutExtraArgs = String(linkInfo.args).trim().split(/\s+/).filter(Boolean);
         }
       }
     } catch (_) {}

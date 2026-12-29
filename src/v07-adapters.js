@@ -31,6 +31,8 @@ const noteManager = require("./note-manager.js");
 const rewatchHistoryService = require("./rewatch-history-service.js");
 const nasMediaBridgeService = require("./nas-media-bridge-service.js");
 const instantWatchRouter = require("./instant-watch-router-service.js");
+const continueWatchingSort = require("./continue-watching-sort.js");
+const bangumiSyncService = require("./bangumi-sync-service.js");
 let _cachedCapsuleSvc = null;
 function getDesktopCapsuleService() {
   if (isMobileEnv()) return null;
@@ -185,14 +187,45 @@ function createLiveRoomProvider(plugin) {
 
 /* ============================== 看番历史事件融合 ============================== */
 
+const NON_USER_ACTIVITY_TYPES = new Set(["download", "sync", "rating_sync", "local_status"]);
+
+function detectBatchBackgroundMtimeBuckets(items, plugin) {
+  const bucketItems = new Map();
+  for (const it of Array.isArray(items) ? items : []) {
+    if (!it || it.isSamplePreviewItem) continue;
+    const mt = Number(it.file && it.file.stat && it.file.stat.mtime) || 0;
+    if (mt <= 0) continue;
+    const bucket = Math.floor(mt / 15000);
+    let set = bucketItems.get(bucket);
+    if (!set) {
+      set = new Set();
+      bucketItems.set(bucket, set);
+    }
+    set.add(itemKey(it));
+  }
+  const noisyBuckets = new Set();
+  for (const [b, set] of bucketItems.entries()) {
+    if (set.size >= 3) {
+      noisyBuckets.add(b - 1);
+      noisyBuckets.add(b);
+      noisyBuckets.add(b + 1);
+    }
+  }
+  const lastMonitorAt = Number(plugin && plugin.settings && plugin.settings.lastRatingMonitorAt) || 0;
+  return { noisyBuckets, lastMonitorAt };
+}
+
 function buildWatchHistoryEvents(plugin, items, getCover) {
   const list = Array.isArray(items) ? items : [];
   const byPath = new Map();
   const byName = new Map();
+  const byKey = new Map();
   for (const it of list) {
     if (!it) continue;
     if (it.file && it.file.path) byPath.set(it.file.path, it);
     if (it.name) byName.set(it.name, it);
+    const k = itemKey(it);
+    if (k) byKey.set(k, it);
   }
 
   const out = [];
@@ -204,6 +237,10 @@ function buildWatchHistoryEvents(plugin, items, getCover) {
 
   for (const ev of rawLog) {
     if (!ev || !ev.animeName) continue;
+    const rawType = String(ev.type || "").toLowerCase();
+    // 后台 RSS 自动洗版/下载、评分同步等非用户行为日志绝不伪装成“看了第 X 集”
+    if (NON_USER_ACTIVITY_TYPES.has(rawType)) continue;
+
     const matched = (ev.filePath && byPath.get(ev.filePath)) || byName.get(ev.animeName) || null;
     const key = matched ? itemKey(matched) : ev.filePath || ev.animeName;
     const cover = matched ? (getCover ? getCover(matched) : matched.cover) : ev.cover || "";
@@ -212,15 +249,15 @@ function buildWatchHistoryEvents(plugin, items, getCover) {
     if (!d) continue;
 
     let mappedType = "episode";
-    if (ev.type === "episode") mappedType = "episode";
-    else if (ev.type === "score" || ev.type === "rate") mappedType = "rate";
-    else if (ev.type === "review") mappedType = "review";
-    else if (ev.type === "status") {
+    if (rawType === "episode") mappedType = "episode";
+    else if (rawType === "score" || rawType === "rate") mappedType = "rate";
+    else if (rawType === "review" || rawType === "rewatch") mappedType = "review";
+    else if (rawType === "status") {
       if (ev.status === "已看") mappedType = "complete";
       else if (ev.status === "想看") mappedType = "plan";
       else if (ev.status === "抛弃") mappedType = "drop";
       else mappedType = "start";
-    } else if (ev.type === "import") {
+    } else if (rawType === "import") {
       if (ev.status === "已看") mappedType = "complete";
       else if (ev.status === "在看") mappedType = "start";
       else mappedType = "plan";
@@ -249,10 +286,30 @@ function buildWatchHistoryEvents(plugin, items, getCover) {
     });
   }
 
-  const derived = deriveAnimeEventsFromItems(list, getCover);
+  // 一旦仓库已存在真实看番活动日志 / 播放点击 / 断点记录，严禁再用文件 OS mtime 推导伪造“看集/完结/评分”事件
+  // （后台本地状态巡检与评分监控会刷新 .md 的 mtime，若放行 derived 会导致未看番剧刷屏“今天看了第 X 集”）
+  const hasRealActivityLog =
+    out.length > 0 ||
+    Object.keys((plugin && plugin.settings && plugin.settings.recentAnimeWatchTimestamps) || {}).length > 0 ||
+    Object.keys((plugin && plugin.settings && plugin.settings.animeCompanion && plugin.settings.animeCompanion.resumePositions) || {}).length > 0;
+
+  const derived = deriveAnimeEventsFromItems(list, getCover, {
+    includeMtimeDerived: !hasRealActivityLog
+  });
+  const batchNoise = !hasRealActivityLog ? detectBatchBackgroundMtimeBuckets(list, plugin) : null;
+
   for (const dev of derived) {
     const d = toDate(dev.ts);
     if (!d) continue;
+    if (dev.derived && batchNoise) {
+      const matchedItem = byKey.get(String(dev.key || ""));
+      if (!matchedItem || !matchedItem.isSamplePreviewItem) {
+        const ms = d.getTime();
+        const b = Math.floor(ms / 15000);
+        if (batchNoise.noisyBuckets.has(b)) continue;
+        if (batchNoise.lastMonitorAt > 0 && Math.abs(ms - batchNoise.lastMonitorAt) <= 120000) continue;
+      }
+    }
     const dk = `${dayKey(d)}|${dev.type}|${dev.key}`;
     if (seenDayTypeKey.has(dk)) continue;
     out.push(dev);
@@ -384,6 +441,7 @@ function createAnimeStageContext(plugin, items, deskRuntime = {}) {
       multiSiteRatingService && typeof multiSiteRatingService.getPreferredDisplayRating === "function"
         ? multiSiteRatingService.getPreferredDisplayRating(plugin, it)
         : null,
+    getScoreSyncHint: (it) => bangumiSyncService.getBangumiScoreSyncHint(plugin, it),
     openRatingCompare: (it) => {
       if (deskRuntime && typeof deskRuntime.switchWorkspaceMode === "function") {
         deskRuntime.switchWorkspaceMode("ratings", { focusItem: it || null, scrollToWorkspace: true });
@@ -450,6 +508,11 @@ function createAnimeStageContext(plugin, items, deskRuntime = {}) {
         plugin.openCustomAnimeModal();
       }
     },
+    sortContinueWatching: (list, evs) =>
+      continueWatchingSort.sortContinueWatchingItems(list, { plugin, events: evs }),
+    getLastUserActivity: (it, evsOrMap) =>
+      continueWatchingSort.getLastUserActivityInfo(plugin, it, evsOrMap),
+    recordRecentWatch: (it, opts = {}) => continueWatchingSort.recordRecentAnimeWatch(plugin, it, opts),
     actions: {
       play: async (it, local, ep, playOpts = {}) => {
         const targetEp =
@@ -468,13 +531,19 @@ function createAnimeStageContext(plugin, items, deskRuntime = {}) {
               if (typeof deskRuntime.refreshStage === "function") deskRuntime.refreshStage();
             }
           });
-          if (res && (res.ok || res.el)) return res;
+          if (res && (res.ok || res.el)) {
+            if (res.ok) continueWatchingSort.recordRecentAnimeWatch(plugin, it);
+            return res;
+          }
         }
         const f = local && local.nextEpisodeFile;
         const p = f && (f.path || f);
         if (p) {
           const ok = await openLocalPathSafely(p);
-          if (ok) return { ok: true };
+          if (ok) {
+            continueWatchingSort.recordRecentAnimeWatch(plugin, it);
+            return { ok: true };
+          }
         }
         return { ok: false };
       },
@@ -519,17 +588,15 @@ function createAnimeStageContext(plugin, items, deskRuntime = {}) {
       },
       markNext: async (it) => {
         const next = (Number(it.watchedEpisodes) || 0) + 1;
+        continueWatchingSort.recordRecentAnimeWatch(plugin, it, { skipSave: true });
         await plugin.quickUpdateAnimeNote(it, { watchedEpisodes: next });
       },
       stepBack: async (it) => {
         const prev = Math.max(0, (Number(it.watchedEpisodes) || 0) - 1);
         await plugin.quickUpdateAnimeNote(it, { watchedEpisodes: prev });
       },
-      setScore: async (it, score) => {
-        await plugin.quickUpdateAnimeNote(it, {
-          score: score === null || score === undefined || score === "" ? "" : Number(score)
-        });
-      },
+      openScore: (it, anchor, onSaved) => require("./personal-score-panel.js").openPersonalScorePanel({ plugin, item: it, items, anchor, onSaved }),
+      openComments: (it, anchor) => require("./subject-comments.js").openComments({plugin, item: it, anchor}),
       setState: async (it, nextState) => {
         if (!nextState) return;
         await plugin.quickUpdateAnimeNote(it, { state: nextState });
@@ -571,6 +638,7 @@ function createAnimeStageContext(plugin, items, deskRuntime = {}) {
           nextReviews,
           `已记入《${it.name}》第 ${epNum} 集手札`
         );
+        continueWatchingSort.recordRecentAnimeWatch(plugin, it);
         return true;
       },
       openReviews: (it) => {

@@ -257,6 +257,17 @@ function formatShortDate(d) {
   return `${x.getFullYear()}/${x.getMonth() + 1}/${x.getDate()}`;
 }
 
+function formatDateTime(d) {
+  const x = toDate(d);
+  if (!x) return "";
+  const yyyy = x.getFullYear();
+  const mm = String(x.getMonth() + 1).padStart(2, "0");
+  const dd = String(x.getDate()).padStart(2, "0");
+  const hh = String(x.getHours()).padStart(2, "0");
+  const mi = String(x.getMinutes()).padStart(2, "0");
+  return `${yyyy}/${mm}/${dd} ${hh}:${mi}`;
+}
+
 function formatRelative(d, now = new Date()) {
   const x = toDate(d);
   if (!x) return "";
@@ -268,6 +279,68 @@ function formatRelative(d, now = new Date()) {
   if (days < 30) return `${days} 天前`;
   if (days < 365) return `${Math.floor(days / 30)} 个月前`;
   return `${Math.floor(days / 365)} 年前`;
+}
+
+let _relTimeTickerInstalled = false;
+
+function refreshLiveRelativeTimes(now = new Date(), root = null) {
+  const scope = root || (typeof document !== "undefined" ? document : null);
+  if (!scope || typeof scope.querySelectorAll !== "function") return 0;
+  const nowDate = now instanceof Date ? now : toDate(now) || new Date();
+  let updated = 0;
+  const nodes = scope.querySelectorAll("[data-bm7-rel-ts]");
+  for (const el of nodes) {
+    const rawTs = Number(el.getAttribute("data-bm7-rel-ts"));
+    if (!Number.isFinite(rawTs) || rawTs <= 0) continue;
+    const prefix = el.getAttribute("data-bm7-rel-prefix") || "";
+    const suffix = el.getAttribute("data-bm7-rel-suffix") || "";
+    const nextText = `${prefix}${formatRelative(new Date(rawTs), nowDate)}${suffix}`;
+    if (el.textContent !== nextText) {
+      el.textContent = nextText;
+      updated += 1;
+    }
+  }
+  return updated;
+}
+
+function ensureLiveRelativeTimeTicker() {
+  if (_relTimeTickerInstalled || typeof window === "undefined" || typeof document === "undefined") return;
+  _relTimeTickerInstalled = true;
+  const tick = () => {
+    try {
+      refreshLiveRelativeTimes(new Date());
+    } catch (_) {}
+  };
+  const tid = setInterval(tick, 30000);
+  if (tid && typeof tid.unref === "function") tid.unref();
+  try {
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) tick();
+    });
+    window.addEventListener("focus", tick);
+  } catch (_) {}
+}
+
+function liveRelativeTimeEl(ts, opts = {}) {
+  const x = toDate(ts);
+  if (!x) return null;
+  const ms = x.getTime();
+  const prefix = String(opts.prefix || "");
+  const suffix = String(opts.suffix || "");
+  const titlePrefix = String(opts.titlePrefix || "");
+  const tag = String(opts.tag || "span");
+  const nowDate = opts.now ? toDate(opts.now) || new Date() : new Date();
+  ensureLiveRelativeTimeTicker();
+  return h(`${tag}.bm7-rel-time`, {
+    cls: opts.cls || "",
+    text: `${prefix}${formatRelative(x, nowDate)}${suffix}`,
+    attr: {
+      "data-bm7-rel-ts": String(ms),
+      "data-bm7-rel-prefix": prefix,
+      "data-bm7-rel-suffix": suffix,
+      title: `${titlePrefix}${formatDateTime(x)}`
+    }
+  });
 }
 
 /** 分钟 → “12小时44分钟” / “45分钟” / “0分钟” */
@@ -617,13 +690,13 @@ function iconButton(name, title, onClick, cls = "") {
   return button("", { icon: name, title, onClick, cls: `is-icon ${cls}` });
 }
 
-function ensurePopoverPortal(sourceRoot) {
-  let portal = document.getElementById("bm7-portal-host");
+function ensurePopoverPortal(sourceRoot, doc) {
+  let portal = doc.getElementById("bm7-portal-host");
   if (!portal) {
-    portal = document.createElement("div");
+    portal = doc.createElement("div");
     portal.id = "bm7-portal-host";
     portal.className = "bm7-root bm7-portal-host";
-    document.body.appendChild(portal);
+    doc.body.appendChild(portal);
   }
   const theme = (sourceRoot && sourceRoot.getAttribute("data-bm7-theme")) || "follow";
   const motion = (sourceRoot && sourceRoot.getAttribute("data-bm7-motion")) || "on";
@@ -645,18 +718,48 @@ function ensurePopoverPortal(sourceRoot) {
  * 返回 { el, close }
  */
 function popover(anchor, buildContent, opts = {}) {
-  closeAllPopovers();
-  const sourceRoot = (anchor && anchor.closest && anchor.closest(".bm7-root")) || null;
-  const portal = ensurePopoverPortal(sourceRoot);
+  // Obsidian can open the source modal in a separate window.
+  const doc = anchor?.ownerDocument || document;
+  const win = doc.defaultView || window;
+  closeAllPopovers(doc);
+  const sourceRoot =
+    (anchor && anchor.closest && anchor.closest(".bm7-root")) ||
+    doc.querySelector(".curator-desk-root.bm7-root") ||
+    document.querySelector(".curator-desk-root.bm7-root, .bm7-root[data-bm7-theme]") ||
+    null;
+  const portal = ensurePopoverPortal(sourceRoot,doc);
   const pop = h("div.bm7-pop", { cls: opts.cls || "", attr: { role: "dialog" } });
   const inner = h("div.bm7-pop-inner");
   pop.appendChild(inner);
   let closed = false;
-  const close = () => {
+  let pushedMobileHistory = false;
+  let backdropEl = null;
+  const onPopState = () => {
+    if (!closed) {
+      pushedMobileHistory = false;
+      close(true);
+    }
+  };
+  const close = (fromPopState = false) => {
     if (closed) return;
     closed = true;
-    document.removeEventListener("pointerdown", onDown, true);
-    document.removeEventListener("keydown", onKey, true);
+    doc.removeEventListener("pointerdown", onDown, true);
+    win.removeEventListener("keydown", onKey, true);
+    if (typeof win !== "undefined") {
+      win.removeEventListener("popstate", onPopState);
+      if (pushedMobileHistory && !fromPopState && win.history && typeof win.history.back === "function") {
+        pushedMobileHistory = false;
+        try {
+          if (win.history.state && win.history.state.__bm7Sheet) {
+            win.history.back();
+          }
+        } catch (_) {}
+      }
+    }
+    if (backdropEl) {
+      backdropEl.remove();
+      backdropEl = null;
+    }
     const tier = motionTier(portal);
     if (tier === "off") {
       pop.remove();
@@ -670,10 +773,35 @@ function popover(anchor, buildContent, opts = {}) {
   buildContent(inner, close);
   portal.appendChild(pop);
 
-  const vw = Math.max(280, window.innerWidth || document.documentElement.clientWidth || 390);
-  const vh = Math.max(320, window.innerHeight || document.documentElement.clientHeight || 844);
+  const vw = Math.max(280, win.innerWidth || doc.documentElement.clientWidth || 390);
+  const vh = Math.max(320, win.innerHeight || doc.documentElement.clientHeight || 844);
   const narrow = vw < 560 || isMobileEnv();
   if (narrow) {
+    backdropEl = h("div.bm7-sheet-backdrop", {
+      style: {
+        position: "fixed",
+        inset: "0",
+        background: "rgba(18, 16, 14, 0.28)",
+        zIndex: "9998",
+        pointerEvents: "auto"
+      },
+      on: {
+        click: (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          close();
+        }
+      }
+    });
+    portal.insertBefore(backdropEl, pop);
+    pop.style.zIndex = "9999";
+    if (isMobileEnv() && typeof win !== "undefined" && win.history && typeof win.history.pushState === "function") {
+      try {
+        win.history.pushState({ __bm7Sheet: true, ts: Date.now() }, "");
+        pushedMobileHistory = true;
+        win.addEventListener("popstate", onPopState);
+      } catch (_) {}
+    }
     pop.classList.add("is-sheet");
     const sheetBar = h("div.bm7-sheet-bar", [
       h("span.bm7-sheet-grab", { attr: { "aria-hidden": "true" } }),
@@ -716,17 +844,22 @@ function popover(anchor, buildContent, opts = {}) {
     if (!pop.contains(e.target) && e.target !== anchor && !(anchor && anchor.contains(e.target))) close();
   };
   const onKey = (e) => {
-    if (e.key === "Escape") close();
+    if (e.key === "Escape" && !e.isComposing) {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    }
   };
   setTimeout(() => {
-    document.addEventListener("pointerdown", onDown, true);
-    document.addEventListener("keydown", onKey, true);
+    if (closed) return;
+    doc.addEventListener("pointerdown", onDown, true);
+    win.addEventListener("keydown", onKey, true);
   }, 0);
   return { el: pop, close };
 }
 
-function closeAllPopovers() {
-  document.querySelectorAll(".bm7-pop").forEach((p) => {
+function closeAllPopovers(doc = document) {
+  doc.querySelectorAll(".bm7-pop").forEach((p) => {
     if (typeof p._bm7Close === "function") p._bm7Close();
     else p.remove();
   });
@@ -777,7 +910,10 @@ module.exports = {
   formatDayLabel,
   formatClock,
   formatShortDate,
+  formatDateTime,
   formatRelative,
+  liveRelativeTimeEl,
+  refreshLiveRelativeTimes,
   formatMinutes,
   formatCount,
   clamp,

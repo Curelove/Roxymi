@@ -1738,6 +1738,41 @@ function getActiveAnimeCompanionSession(plugin) {
   });
 }
 
+function getMediaCompanionDiagnosticsSnapshot(plugin) {
+  const rt = plugin ? plugin._bmMediaCompanionRuntime : null;
+  const cfg = ensureAnimeCompanionSettings(plugin);
+  return {
+    enabled: Boolean(cfg.enabled),
+    autoDetectExternalPlayer: Boolean(cfg.autoDetectExternalPlayer),
+    dandanplayApiEnabled: Boolean(cfg.dandanplayApiEnabled),
+    pollingBusy: Boolean(rt?.pollingBusy),
+    missingTicks: Number(rt?.missingTicks) || 0,
+    pausedByPlugin: Boolean(rt?.pausedByPlugin),
+    recentLaunchHint: rt?.recentLaunchHint
+      ? {
+          animeKey: rt.recentLaunchHint.animeKey || "",
+          animeName: rt.recentLaunchHint.item?.name || "",
+          episode: rt.recentLaunchHint.episode || 0,
+          playerKind: rt.recentLaunchHint.playerKind || "",
+          startedAtMs: rt.recentLaunchHint.startedAtMs || 0,
+          ageSec: Math.max(0, Math.round((Date.now() - (Number(rt.recentLaunchHint.startedAtMs) || 0)) / 1000))
+        }
+      : null,
+    activeSession: rt?.activeSession
+      ? {
+          sessionKey: rt.activeSession.sessionKey || "",
+          animeName: rt.activeSession.animeName || "",
+          episode: rt.activeSession.episode || 0,
+          playerKind: rt.activeSession.playerKind || "",
+          precision: rt.activeSession.precision || "",
+          playState: rt.activeSession.playState || "",
+          hwnd: rt.activeSession.hwnd || 0,
+          dandanApi: Boolean(rt.activeSession.dandanApi)
+        }
+      : null
+  };
+}
+
 async function pollMediaCompanionOnce(plugin) {
   if (!plugin || plugin.unloaded || !isDesktopNodeAvailable() || isMobileEnv()) return;
   const cfg = ensureAnimeCompanionSettings(plugin);
@@ -1857,6 +1892,12 @@ async function pollMediaCompanionOnce(plugin) {
       ses = createWatchSessionState(matched);
       rt.activeSession = ses;
       rt.pausedByPlugin = false;
+      try {
+        const cwSort = require("./continue-watching-sort.js");
+        if (cwSort && typeof cwSort.recordRecentAnimeWatch === "function" && matched.item) {
+          cwSort.recordRecentAnimeWatch(plugin, matched.item);
+        }
+      } catch (_) {}
     }
 
     ses.item = matched.item;
@@ -2065,6 +2106,7 @@ module.exports = {
   seekActiveCompanionPlayer,
   markCompanionEpisodeWatched,
   getActiveAnimeCompanionSession,
+  getMediaCompanionDiagnosticsSnapshot,
   pollMediaCompanionOnce,
   startAnimeCompanionService,
   refreshAnimeCompanionLifecycle,

@@ -14,9 +14,11 @@
 const {
   isMobileEnv,
   isDesktopNodeAvailable,
+  isStandaloneDesktop,
   isIosEnv,
   isTabletEnv,
   openExternalUrlInSystemBrowser,
+  openExternalUriCrossPlatform,
   openExternalSchemeWithFallback,
   pluginAssetExists,
   readPluginAssetBinary,
@@ -276,25 +278,29 @@ async function refreshOnairMapNow(plugin) {
 /* ==================== 外部打开与防打断温和回退 ==================== */
 
 function openWebExternal(url) {
-  const clean = String(url || "").trim();
-  if (!clean) return false;
-  if (/^https?:\/\//i.test(clean)) {
-    return openExternalUrlInSystemBrowser(clean);
+  return openExternalUriCrossPlatform(url);
+}
+
+// 独立于播放源映射；不把笔记路径、追番进度或本地设置发给站点。
+function getInitialBilibiliSearchKeyword(item) {
+  const title = [item?.name, item?.japaneseName, item?.title]
+    .find((value) => typeof value === "string" && value.trim());
+  return title ? title.trim() : "";
+}
+
+function buildBilibiliSearchUrl(keyword) {
+  if (typeof keyword !== "string") return "";
+  const clean = keyword.trim();
+  if (!clean) return "";
+  try {
+    return "https://search.bilibili.com/all?keyword=" + encodeURIComponent(clean);
+  } catch {
+    return ""; // 不完整的 UTF-16 关键词不应影响其余观看入口。
   }
-  try {
-    const el = tryRequireNode("electron");
-    if (el && el.shell && typeof el.shell.openExternal === "function") {
-      el.shell.openExternal(clean);
-      return true;
-    }
-  } catch (_) {}
-  try {
-    if (typeof window !== "undefined" && typeof window.open === "function") {
-      window.open(clean, "_blank", "noopener,noreferrer");
-      return true;
-    }
-  } catch (_) {}
-  return false;
+}
+
+function getBilibiliSearchUrl(item) {
+  return buildBilibiliSearchUrl(getInitialBilibiliSearchKeyword(item));
 }
 
 /**
@@ -356,7 +362,9 @@ function getCloudProtocolGuideSpec(protoKey = "openlist") {
         },
         {
           title: "生成一只读 API 密钥",
-          body: "登录服务器网页后台 → 右上角进入「控制台」→ 左侧「高级 → API 密钥」→ 点 + 号新建密钥（应用名填 Obsidian）并复制粘贴到下方。"
+          body: isStandaloneDesktop()
+            ? "登录服务器网页后台 → 右上角进入「控制台」→ 左侧「高级 → API 密钥」→ 点 + 号新建密钥（应用名填 Bangumi Manager）并复制粘贴到下方。"
+            : "登录服务器网页后台 → 右上角进入「控制台」→ 左侧「高级 → API 密钥」→ 点 + 号新建密钥（应用名填 Obsidian）并复制粘贴到下方。"
         },
         {
           title: "测试并自动识别用户 ID",
@@ -508,6 +516,16 @@ function launchSchemeWithFriendlyFallback(plugin, schemes, webUrl, meta = {}) {
 
 /* ==================== 3 分钟切回底部温和进度浮条 ==================== */
 
+function confirmedEpisode(item, session) {
+  const current = Number(item?.watchedEpisodes) || 0;
+  const total = Number(item?.totalEpisodes) || 0;
+  const ep = Number(session?.episode);
+  if (!Number.isSafeInteger(ep) || ep <= current || (total > 0 && ep > total)) return null;
+  if (session.filePath && item?.file?.path !== session.filePath) return null;
+  if (session.subjectId && item?.subjectId && String(item.subjectId) !== String(session.subjectId)) return null;
+  return ep;
+}
+
 function shouldTriggerWatchReturnPrompt(session, currentItem, nowMs = Date.now(), enabled = true) {
   if (enabled === false) return false;
   if (!session || !session.animeName) return false;
@@ -582,7 +600,7 @@ function showWatchReturnFloatingBar(plugin, session, liveItem) {
     v07Core.h("span", { text: `刚看完《${session.animeName}》第 ${session.episode} 集？` })
   ]);
 
-  const markBtn = v07Core.button("标为已看 +1", {
+  const markBtn = v07Core.button("标记看到第 " + session.episode + " 集", {
     icon: "check",
     variant: "primary",
     cls: "bm11-fb-btn",
@@ -591,12 +609,16 @@ function showWatchReturnFloatingBar(plugin, session, liveItem) {
       try {
         const targetItem = findLiveItemForSession(plugin, session) || liveItem;
         if (targetItem && typeof plugin?.quickUpdateAnimeNote === "function") {
-          const cur = Number(targetItem.watchedEpisodes) || 0;
-          const next = Math.max(cur + 1, cur < session.episode ? cur + 1 : session.episode);
-          await plugin.quickUpdateAnimeNote(targetItem, { watchedEpisodes: next });
+          const next = confirmedEpisode(targetItem, session);
+          if (next !== null) {
+            const result = await plugin.quickUpdateAnimeNote(targetItem, { watchedEpisodes: next });
+            if (result === false) throw new Error("write failed");
+          }
         }
-      } finally {
         closeSmooth();
+      } catch (_) {
+        markBtn.disabled = false;
+        markBtn.textContent = "未保存，点击重试";
       }
     }
   });
@@ -913,7 +935,7 @@ async function executeWatchTarget(plugin, item, target, options = {}) {
       if (res.regionLimited) {
         if (NoticeClass) {
           new NoticeClass(
-            `该作为 B 站港澳台地区番剧，已为您打开整季页（需对应地区网络观看），也可点「换源」改用其他方式。`,
+            `该作为 B 站港澳台地区番剧，已为您打开整季页（需对应地区网络观看），也可点「观看方式」改用其他方式。`,
             4800
           );
         }
@@ -1200,7 +1222,11 @@ function openWatchSourceDrawer(plugin, item, options = {}) {
   drawer._bm11Close = close;
 
   const onKey = (e) => {
-    if (e.key === "Escape") close(false);
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close(false);
+    }
   };
 
   const scrim = v07Core.h("div.bm7-drawer-scrim.bm11-wd-scrim", { on: { click: () => close(false) } });
@@ -1252,14 +1278,66 @@ function openWatchSourceDrawer(plugin, item, options = {}) {
     }
   });
   const epStepper = v07Core.h("div.bm11-wd-ep-stepper", [epDecBtn, epLabelEl, epIncBtn]);
-
   headerEl.append(coverBox, titleWrap, epStepper);
+
+  const initialBiliKeyword = getInitialBilibiliSearchKeyword(item);
+  const biliInput = v07Core.h("input.bm7-input.bm11-wd-bili-input", {
+    attr: {
+      type: "search",
+      placeholder: "输入或修改关键词搜索哔哩哔哩…",
+      "aria-label": "B站搜索关键词",
+      value: initialBiliKeyword
+    }
+  });
+  biliInput.value = initialBiliKeyword;
+
+  const triggerBiliSearch = () => {
+    const rawKw = biliInput.value;
+    const trimmedKw = typeof rawKw === "string" ? rawKw.trim() : "";
+    if (!trimmedKw) {
+      showInlineNotice("请输入要搜索的关键词后再跳转。", "warn");
+      biliInput.focus();
+      return;
+    }
+    const targetUrl = buildBilibiliSearchUrl(trimmedKw);
+    if (!targetUrl) {
+      showInlineNotice("当前搜索词包含无法编码的字符，请修改后再试。", "warn");
+      biliInput.focus();
+      return;
+    }
+    showInlineNotice("");
+    if (!openWebExternal(targetUrl)) {
+      showInlineNotice("未能打开浏览器，请检查系统的默认浏览器设置。", "warn");
+    }
+  };
+
+  biliInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) {
+      e.preventDefault();
+      e.stopPropagation();
+      triggerBiliSearch();
+    }
+  });
+  biliInput.addEventListener("input", () => {
+    if (noticeHost.dataset.tone === "warn" && biliInput.value.trim()) {
+      showInlineNotice("");
+    }
+  });
+
+  const biliSearchBtn = v07Core.button("B站网页搜索", {
+    icon: "external",
+    iconSize: 13,
+    cls: "bm11-wd-act-btn bm11-wd-bili-search",
+    title: "按上方关键词在浏览器搜索哔哩哔哩（可先删去季数或换常用译名，支持回车）",
+    onClick: triggerBiliSearch
+  });
+  const biliSearchBar = v07Core.h("div.bm11-wd-bili-bar", [biliInput, biliSearchBtn]);
 
   const noticeHost = v07Core.h("div.bm11-wd-inline-notice", { attr: { hidden: true } });
   const groupsHost = v07Core.h("div.bm11-wd-groups");
   const footerHost = v07Core.h("div.bm11-wd-foot");
 
-  body.append(headerEl, noticeHost, groupsHost, footerHost);
+  body.append(headerEl, biliSearchBar, noticeHost, groupsHost, footerHost);
 
   const showInlineNotice = (text, tone = "info") => {
     v07Core.clear(noticeHost);
@@ -1612,18 +1690,9 @@ function openWatchSourceDrawer(plugin, item, options = {}) {
           iconName: "search",
           title: mapReady ? "暂无正版流媒体收录" : "正版映射库尚未同步完成",
           sub: mapReady
-            ? "可前往 B 站搜索本番，或使用下方外部客户端 / 自定义模板"
+            ? "可按作品名搜索，或使用下方的外部客户端与自定义模板"
             : "后台同步完成后将自动展示 B 站、动画疯等官方源",
           actions: [
-            v07Core.button("去 B 站搜索", {
-              icon: "external",
-              cls: "bm11-wd-act-btn",
-              onClick: () => {
-                const qUrl = `https://search.bilibili.com/bangumi?keyword=${encodeURIComponent(item.name || "")}`;
-                openWebExternal(qUrl);
-                close(false);
-              }
-            }),
             !mapReady
               ? v07Core.button("立即同步", {
                   icon: "refresh",
@@ -1676,12 +1745,13 @@ function openWatchSourceDrawer(plugin, item, options = {}) {
                   );
                 }
               })
-            : v07Core.button("开源主页", {
-                variant: "ghost",
-                cls: "bm11-wd-act-btn",
-                onClick: () => openWebExternal(aniInfo.homepageUrl)
-              })
-        ]
+            : null,
+          v07Core.button("获取 ↗", {
+            variant: "ghost",
+            cls: "bm11-wd-act-btn",
+            onClick: () => openWebExternal("https://github.com/open-ani/animeko/releases")
+          })
+        ].filter(Boolean)
       })
     );
 
@@ -1708,6 +1778,11 @@ function openWatchSourceDrawer(plugin, item, options = {}) {
                   )
               );
             }
+          }),
+          v07Core.button("获取 ↗", {
+            variant: "ghost",
+            cls: "bm11-wd-act-btn",
+            onClick: () => openWebExternal("https://github.com/Predidit/Kazumi/releases")
           })
         ]
       })
@@ -1926,7 +2001,11 @@ function openCloudSourceConfigDrawer(plugin, options = {}) {
   };
 
   const onKey = (e) => {
-    if (e.key === "Escape") close(false);
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close(false);
+    }
   };
 
   const scrim = v07Core.h("div.bm7-drawer-scrim.bm11-wd-scrim", { on: { click: () => close(false) } });
@@ -2466,7 +2545,7 @@ function openCloudSourceConfigDrawer(plugin, options = {}) {
     prefCard.appendChild(
       buildFieldRow({
         label: "无本地视频时的默认观看方式",
-        hint: "点主播放按钮旁的「换源 ▾」随时可临时切换其他来源",
+        hint: "点主播放按钮旁的「观看方式 ▾」随时可临时切换其他来源",
         inputEl: modeSel
       })
     );
@@ -2721,6 +2800,15 @@ button.bm11-switch-btn.is-soft{
 .bm11-wd-cover{width:42px;flex-shrink:0;border-radius:6px;overflow:hidden;border:1px solid var(--bm7-line);}
 .bm11-wd-cover .bm7-cover{aspect-ratio:2/3;}
 .bm11-wd-titles{display:flex;flex-direction:column;gap:2px;flex:1 1 auto;min-width:0;}
+.bm11-wd-bili-bar{display:flex;align-items:center;gap:6px;min-width:0;}
+.bm11-watch-drawer input.bm11-wd-bili-input{
+  flex:1 1 160px !important;min-width:0 !important;height:32px !important;padding:0 10px !important;
+  border-radius:9px !important;border:1px solid var(--bm7-line) !important;
+  background:var(--bm7-surface-2) !important;color:var(--bm7-ink) !important;font-size:12.5px !important;
+  box-sizing:border-box !important;}
+.bm11-watch-drawer input.bm11-wd-bili-input:focus{
+  border-color:var(--bm7-accent) !important;outline:none !important;box-shadow:0 0 0 2px var(--bm7-accent-soft) !important;}
+.bm11-wd-bili-bar .bm11-wd-bili-search{flex-shrink:0 !important;height:32px !important;min-height:32px !important;padding:0 10px !important;}
 .bm11-wd-kicker{font-size:12px;font-weight:700;color:var(--bm7-accent);}
 .bm11-wd-title{margin:0;font-size:15px;font-weight:780;color:var(--bm7-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .bm11-wd-ep-stepper{display:inline-flex;align-items:center;gap:4px;padding:3px;border-radius:10px;border:1px solid var(--bm7-line);background:var(--bm7-surface-2);flex-shrink:0;}
@@ -2792,6 +2880,7 @@ button.bm11-switch-btn.is-soft{
   }
   .bm11-wd-body{flex:1 1 auto;min-height:0;padding:10px 14px calc(22px + env(safe-area-inset-bottom, 0px));}
   .bm11-wd-head{flex:0 0 auto;flex-wrap:wrap;gap:8px 10px;}
+  .bm11-wd-bili-bar{flex-wrap:wrap;}
   .bm11-wd-ep-stepper{margin-left:auto;}
   .bm11-wd-row{flex-direction:column;align-items:stretch;}
   .bm11-wd-row-main{flex:0 0 auto;width:100%;}
@@ -2921,6 +3010,9 @@ button.bm11-switch-btn.is-soft{
 }
 
 module.exports = {
+  getInitialBilibiliSearchKeyword,
+  buildBilibiliSearchUrl,
+  getBilibiliSearchUrl,
   DEFAULT_INSTANT_WATCH_SETTINGS,
   RETURN_PROMPT_THRESHOLD_MS,
   getWatchBindingKey,
@@ -2938,6 +3030,7 @@ module.exports = {
   openWatchSourceDrawer,
   openCloudSourceConfigDrawer,
   getCloudProtocolGuideSpec,
+  confirmedEpisode,
   shouldTriggerWatchReturnPrompt,
   registerExternalWatchSession,
   checkAndShowPendingReturnPrompt,

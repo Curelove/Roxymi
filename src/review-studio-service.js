@@ -7,6 +7,7 @@ const {
   tryRequireNode,
   isDesktopNodeAvailable,
   isMobileEnv,
+  readShortcutLinkCrossPlatform,
   crossPlatformPath: path,
   crossPlatformFs: fs
 } = require("./platform-env.js");
@@ -107,16 +108,13 @@ function resolveExecutableOrShortcutPath(rawPath) {
   }
 
   if (/\.lnk$/i.test(expanded)) {
-    // 1. 优先尝试 Electron 原生 readShortcutLink
-    const electronShell = getElectronShell();
-    if (electronShell && typeof electronShell.readShortcutLink === "function") {
-      try {
-        const parsed = electronShell.readShortcutLink(expanded);
-        if (parsed && parsed.target && fs.existsSync(parsed.target)) {
-          return path.normalize(parsed.target);
-        }
-      } catch (e) {}
-    }
+    // 1. 优先尝试独立桌面桥接或 Electron 原生 readShortcutLink
+    try {
+      const parsed = readShortcutLinkCrossPlatform(expanded);
+      if (parsed && parsed.target && fs.existsSync(parsed.target)) {
+        return path.normalize(parsed.target);
+      }
+    } catch (e) {}
 
     // 2. 回退使用 PowerShell WScript.Shell 读取 .lnk TargetPath
     const isWin = typeof process !== "undefined" && process.platform === "win32";
@@ -387,7 +385,10 @@ function findLocalEpisodeVideoFile(item, targetEpisode = null, plugin = null) {
       return { found: true, episode: epNum, videoFile: exact.path, fileName: exact.name, localResult };
     }
     // 若文件夹内只有一个视频文件（如剧场版或单集 OVA）且请求 EP01
-    if (localResult.videoFiles.length === 1 && epNum === 1) {
+    if (localResult.videoFiles.length === 1 && epNum === 1 &&
+        !Number(localResult.videoFiles[0].episode) &&
+        (Number(item.totalEpisodes) === 1 || (!Number(item.totalEpisodes) &&
+          /^(?:剧场版|电影|movie)$/i.test(String(item.mediaFormat || item.animeType || "").trim())))) {
       const single = localResult.videoFiles[0];
       return { found: true, episode: 1, videoFile: single.path, fileName: single.name, localResult };
     }
@@ -679,9 +680,24 @@ async function saveReviewImageFileToVault(plugin, item, fileOrBlob, scopeCode = 
 }
 
 /**
- * 将动画的手札数组持久化保存到对应 .md 笔记，并同步刷新所有打开的 2D/3D 档案馆视图与手札弹窗
+ * 将动画的手札数组持久化保存到对应 .md 笔记，并同步刷新所有打开的 档案馆视图与手札弹窗
  */
+const savingNotes = new WeakMap();
 async function saveAnimeReviewsToNote(plugin, item, nextReviews, reasonText = "") {
+  if (!plugin || !item?.file) return false;
+  const key = item.file.path;
+  let active = savingNotes.get(plugin);
+  if (!active) savingNotes.set(plugin, active = new Set());
+  if (active.has(key)) {
+    const Notice = globalThis.__BangumiManagerNotice;
+    if (Notice) new Notice("这部作品的手札正在保存，请稍后再试。");
+    return false;
+  }
+  active.add(key);
+  try { return await commitAnimeReviews(plugin, item, nextReviews, reasonText); }
+  finally { active.delete(key); }
+}
+async function commitAnimeReviews(plugin, item, nextReviews, reasonText) {
   if (!plugin || !item || !item.file) return false;
   const normalizedList = (Array.isArray(nextReviews) ? nextReviews : []).map((r, i) =>
     noteUtils.normalizeReviewEntry(r, i)
@@ -709,6 +725,8 @@ async function saveAnimeReviewsToNote(plugin, item, nextReviews, reasonText = ""
     }
 
     item.reviews = normalizedList;
+    // A repaint failure must never prompt the user to submit an already saved note twice.
+    try {
     if (normalizedList.length > 0) {
       const latestRev = normalizedList[0];
       const snip = String((latestRev && latestRev.content) || "").replace(/\s+/g, " ").trim().slice(0, 32);
@@ -722,7 +740,7 @@ async function saveAnimeReviewsToNote(plugin, item, nextReviews, reasonText = ""
       }).catch(() => {});
     }
 
-    // 同步内存态与打开的二维/三维视图
+    // 同步内存态与打开的档案馆视图
     await plugin.applyQuickUpdateToOpenDashboards(item, { reviewsUpdated: true });
 
     if (reasonText) {
@@ -735,11 +753,14 @@ async function saveAnimeReviewsToNote(plugin, item, nextReviews, reasonText = ""
         message: reasonText
       });
     }
+    } catch (_) {
+      const Notice = globalThis.__BangumiManagerNotice;
+      if (Notice) new Notice("手札已保存，重新打开档案即可查看。");
+    }
     return true;
   } catch (err) {
-    console.error("[BangumiReviewStudio] 写入观片手札失败:", err);
     if (globalThis.__BangumiManagerNotice) {
-      new globalThis.__BangumiManagerNotice(`保存观片手札失败：${err.message}`);
+      new globalThis.__BangumiManagerNotice("手札未能保存，已保留输入。请检查笔记能否写入后重试。");
     }
     return false;
   }
@@ -895,6 +916,8 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
       this.filterType = "all"; // "all" | "quip" | "short" | "long" | "placeholder"
       this.sortMode = "custom"; // "custom" | "chronological"
       this.editingReviewId = options.autoEditReviewId || null;
+      this._scoreExplicitlyCleared = false;
+      this._activePlayerLabel = "";
     }
 
     async onOpen() {
@@ -913,6 +936,7 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
       if (this.plugin._activeReviewStudioModal === this) {
         this.plugin._activeReviewStudioModal = null;
       }
+      v07Core.closeAllPopovers(this.contentEl.ownerDocument);
       this.contentEl.empty();
     }
 
@@ -1038,7 +1062,19 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
         ? `已经为您在《${this.item.name}》${newEntry.scopeDisplay}${newEntry.timestamp ? ` [${newEntry.timestamp}]` : ""} 打下了待补完手札锚点，看完这集随时回来补写吧。`
         : `已经帮您把《${this.item.name}》${newEntry.scopeDisplay}的${newEntry.typeLabel}记入动画笔记了。`;
 
-      await saveAnimeReviewsToNote(this.plugin, this.item, nextReviews, msg);
+      if (this.submittingReview) return;
+      this.submittingReview = true;
+      const draft = () => JSON.stringify([this.composerTimestamp, this.composerTitle,
+        this.composerText, this.composerImages, this.composerType, this.getCurrentScopeCode()]);
+      const submitted = draft();
+      try {
+        if (!await saveAnimeReviewsToNote(this.plugin, this.item, nextReviews, msg)) return;
+      } finally { this.submittingReview = false; }
+      if (draft() !== submitted) {
+        if (typeof this.onChanged === "function") this.onChanged(this.item);
+        if (NoticeClass) new NoticeClass("已保存刚才的手札。之后的改动仍在编辑框里。");
+        return;
+      }
 
       // 重置输入区但保持当前集数与体裁锁定，方便继续看番暂停秒记
       this.composerTimestamp = "";
@@ -1064,6 +1100,7 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
       const longCount = reviews.filter((r) => r.type === "long" && !r.isPlaceholder).length;
 
       const playerInfo = detectInstalledVideoPlayers(this.plugin);
+      this._activePlayerLabel = playerInfo.activeLabel || "默认播放器";
       const localRes = isDesktopNodeAvailable()
         ? localMediaIndexService.resolveAnimeLocalMedia(this.plugin, this.item)
         : null;
@@ -1091,7 +1128,8 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
       });
       titleCol.createEl("h2", {
         cls: "curator-rs-title",
-        text: `《${this.item.name}》`
+        text: `《${this.item.name}》`,
+        attr: { title: this.item.name || "" }
       });
 
       const metaSub = titleCol.createDiv("curator-rs-meta-sub");
@@ -1099,23 +1137,41 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
         cls: `curator-state-pill is-${this.item.state || "未设置"}`,
         text: this.item.state || "未设置"
       });
-      metaSub.createSpan({
+      const progressChip = metaSub.createSpan({
         cls: "curator-rs-meta-chip curator-mono",
-        text: `进度：${Number(this.item.watchedEpisodes) || 0} / ${this.item.totalEpisodes || "?"} 话`
+        text: `${Number(this.item.watchedEpisodes) || 0} / ${this.item.totalEpisodes || "?"} 话`
       });
-      if (localRes && !localRes.error && localRes.fileCount > 0) {
-        metaSub.createSpan({
-          cls: "curator-rs-meta-chip is-local-ready",
-          text: `本地已备 ${localRes.fileCount} 集 · 空降播放器：${playerInfo.activeLabel}`
-        });
-      } else {
-        metaSub.createSpan({
-          cls: "curator-rs-meta-chip",
-          text: `空降播放器：${playerInfo.activeLabel}`
+      progressChip.title =
+        localRes && !localRes.error && localRes.fileCount > 0
+          ? `本地已备 ${localRes.fileCount} 集 · 空降播放器：${this._activePlayerLabel}`
+          : `空降播放器：${this._activePlayerLabel}`;
+
+      const bar = header.createDiv("curator-rs-header-actions");
+      const headerActions = header.createDiv("bm-rs-overflow");
+      headerActions.hidden = true;
+      const more = bar.createEl("button", {cls:"curator-dl-btn bm-rs-more", attr:{type:"button",title:"更多操作","aria-label":"更多操作"}});
+      more.append(v07Core.icon("more",16));
+      more.onclick = () => v07Core.popover(more, (box, close) => {
+        const extras = [...bar.querySelectorAll("button")].filter(btn => btn !== more && !btn.getClientRects().length);
+        for (const source of [...extras,...headerActions.children]) {
+          const proxy = source.cloneNode(true);
+          proxy.className = "bm7-menu-item bm-rs-item";
+          proxy.onclick = () => { close(); source.click(); };
+          box.append(proxy);
+        }
+      },{width:246,alignRight:true,title:"更多操作"});
+      const addAction = (name, title) => {
+        const btn = bar.createEl("button",{cls:"curator-dl-btn bm-rs-"+name,attr:{type:"button",title}});
+        bar.insertBefore(btn,more);
+        return btn;
+      };
+      if (/^[1-9]\d*$/.test(this.item.subjectId) && !this.item.isSamplePreviewItem) {
+        const comments = addAction("talk","查看 Bangumi 短评或发布自己的收藏短评");
+        v07Core.setBtnIconLabel(comments,"message","大家在说",14);
+        comments.onclick = () => require("./subject-comments.js").openComments({
+          plugin:this.plugin, item:this.item, anchor:comments.getClientRects().length ? comments : more
         });
       }
-
-      const headerActions = header.createDiv("curator-rs-header-actions");
       if (this.item.file && !this.item.isSamplePreviewItem) {
         try {
           const rwSvc = require("./rewatch-history-service.js");
@@ -1204,34 +1260,92 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
         }
       } catch (_) {}
 
-      if (this.item.subjectId) {
+      let syncSvc = null;
+      try {
+        syncSvc = require("./bangumi-sync-service.js");
+      } catch (_) {}
+
+      const getValidPersonalScore = (it) => {
+        const raw = it?.personalScore;
+        if (raw === null || raw === undefined || raw === "") return null;
+        const n = Number(raw);
+        return Number.isFinite(n) && n > 0 && n <= 10 ? n : null;
+      };
+      const formatScoreChipLabel = (sc) => {
+        if (sc === null) return "打分";
+        return Math.abs(sc - Math.round(sc)) > 1e-6 ? `${sc.toFixed(1)} 分` : `${Math.round(sc)} 分`;
+      };
+      const getCurrentSyncHint = () =>
+        syncSvc && typeof syncSvc.getBangumiScoreSyncHint === "function"
+          ? syncSvc.getBangumiScoreSyncHint(this.plugin, this.item)
+          : null;
+
+      let pushBgmBtn = null;
+      const rateBtn = headerLeft.createEl("button", {
+        cls: "curator-dl-btn curator-rs-rate-btn",
+        attr: { type: "button", "data-review-action": "quick-rate" }
+      });
+
+      const syncHeaderScoreUi = () => {
+        const curSc = getValidPersonalScore(this.item);
+        const hint = getCurrentSyncHint();
+        v07Core.setBtnIconLabel(rateBtn, "star", formatScoreChipLabel(curSc), 14);
+        rateBtn.classList.toggle("has-score", curSc !== null);
+        rateBtn.title =
+          curSc !== null
+            ? `我的评分：${formatScoreChipLabel(curSc)}（点击改分或清除${hint?.shortHint ? ` · ${hint.shortHint}` : ""}）`
+            : `给这部作品打分（0.1–10 分${hint?.shortHint ? ` · ${hint.shortHint}` : ""}）`;
+        if (pushBgmBtn && hint && hint.pushBtnTooltip) {
+          pushBgmBtn.title = hint.pushBtnTooltip;
+        }
+      };
+
+      rateBtn.onclick = () => require("./personal-score-panel.js").openPersonalScorePanel({
+        plugin:this.plugin, item:this.item, anchor:rateBtn, onSaved: score => {
+          this._scoreExplicitlyCleared = score === null;
+          syncHeaderScoreUi();
+          this.onChanged?.(this.item);
+        }
+      });
+
+      if (this.item.subjectId && !this.item.isSamplePreviewItem) {
         try {
-          const syncSvc = require("./bangumi-sync-service.js");
           if (syncSvc && syncSvc.hasConfiguredBangumiToken(this.plugin)) {
-            const pushBgmBtn = headerActions.createEl("button", {
+            pushBgmBtn = headerActions.createEl("button", {
               cls: "curator-dl-btn"
             });
-            v07Core.setBtnIconLabel(pushBgmBtn, "cloud", "推至 Bangumi", 14);
-            pushBgmBtn.title = "一键将本番当前观看状态、已看集数、个人评分与最新精选短评推送同步至 Bangumi 云端";
+            v07Core.setBtnIconLabel(pushBgmBtn, "cloud", "同步进度与评分", 14);
+            const initHint = getCurrentSyncHint();
+            pushBgmBtn.title =
+              initHint?.pushBtnTooltip ||
+              "一键将本番当前观看状态、已看集数与个人评分推送同步至 Bangumi 云端";
             pushBgmBtn.onclick = async () => {
               pushBgmBtn.disabled = true;
               try {
-                const shortComment = syncSvc.extractLatestShortReviewText(this.item);
+                const curScore = getValidPersonalScore(this.item);
                 const patch = {
                   state: this.item.state || "在看",
                   watchedEpisodes: Math.max(0, Number(this.item.watchedEpisodes) || 0)
                 };
-                if (this.item.personalScore !== null && this.item.personalScore !== undefined && Number(this.item.personalScore) > 0) {
-                  patch.score = Number(this.item.personalScore);
-                }
-                if (shortComment) {
-                  patch.comment = shortComment;
+                if (curScore !== null) {
+                  patch.score = curScore;
+                } else if (this._scoreExplicitlyCleared || this.item.personalScoreCleared) {
+                  patch.score = 0;
                 }
                 const res = await syncSvc.pushFullAnimeStateToBangumi(this.plugin, this.item, patch);
+                if (res && res.ok) {
+                  this._scoreExplicitlyCleared = false;
+                }
                 if (NoticeClass) {
                   if (res && res.ok) {
+                    const scorePart =
+                      curScore !== null
+                        ? "与评分"
+                        : patch.score === 0
+                        ? "（已清除云端评分）"
+                        : "";
                     new NoticeClass(
-                      `已将《${this.item.name}》进度${patch.score ? "与评分" : ""}${shortComment ? "及精选短评" : ""}推送至 Bangumi`,
+                      `已将《${this.item.name}》进度${scorePart}推送至 Bangumi`,
                       3600
                     );
                   } else {
@@ -1245,16 +1359,15 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
           }
         } catch (_) {}
       }
+      syncHeaderScoreUi();
       if (isDesktopNodeAvailable() && !isMobileEnv()) {
         let capSvc = null;
         try {
           capSvc = require("./game-floating-capsule-service.js");
         } catch (_) {}
         if (capSvc && typeof capSvc.isDesktopCapsuleSupported === "function" && capSvc.isDesktopCapsuleSupported()) {
-          const sideCapsuleBtn = headerActions.createEl("button", {
-            cls: "curator-dl-btn"
-          });
-          v07Core.setBtnIconLabel(sideCapsuleBtn, "layout", "侧边胶囊伴看", 14);
+          const sideCapsuleBtn = addAction("side","侧边胶囊伴看");
+          v07Core.setBtnIconLabel(sideCapsuleBtn, "layout", "伴看", 14);
           sideCapsuleBtn.title = "关闭大弹窗并切换为桌面侧边看番手札胶囊，边看番边记台词与截图";
           sideCapsuleBtn.onclick = () => {
             const epNum = Math.max(1, parseInt(this.composerEpStart, 10) || Math.max(1, Number(this.item.watchedEpisodes) || 1));
@@ -1275,10 +1388,8 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
         }
       }
 
-      const copyAllBtn = headerActions.createEl("button", {
-        cls: "curator-dl-btn is-accent",
-        text: "汇总复制全部手札"
-      });
+      const copyAllBtn = addAction("copy","汇总复制全部手札");
+      v07Core.setBtnIconLabel(copyAllBtn,"copy","复制全部",14);
       copyAllBtn.title = "将当前所有吐槽、短评与长评按集数与体裁排版后一键复制，方便粘贴至 Bangumi 或社交平台";
       copyAllBtn.onclick = async () => {
         const formatted = formatBatchReviewsCopyText(this.item, reviews);
@@ -1294,10 +1405,9 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
         }
       };
 
-      const openNoteBtn = headerActions.createEl("button", {
-        cls: "curator-dl-btn",
-        text: "打开 Markdown 笔记 ↗"
-      });
+      const openNoteBtn = addAction("note","打开 Markdown 笔记");
+      openNoteBtn.textContent = "笔记 ↗";
+      openNoteBtn.disabled = !this.item.file;
       openNoteBtn.onclick = async () => {
         if (this.item.file) {
           this.close();
@@ -1843,13 +1953,13 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
           const next = [...allReviews];
           const [moved] = next.splice(fromIdx, 1);
           next.splice(toIdx, 0, moved);
-          this.sortMode = "custom";
-          await saveAnimeReviewsToNote(
+          if (!await saveAnimeReviewsToNote(
             this.plugin,
             this.item,
             next,
             `已经帮您调整了《${this.item.name}》手札卡片的排列顺序，并同步更新到动画笔记中了。`
-          );
+          )) return;
+          this.sortMode = "custom";
           if (typeof this.onChanged === "function") this.onChanged(this.item);
           this.render({ focusComposerText: false });
         }
@@ -1891,10 +2001,11 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
         text: jumpText
       });
       scopeJumpBtn.dataset.reviewAction = "seek-video";
+      const playerTip = this._activePlayerLabel ? `（播放器：${this._activePlayerLabel}）` : "";
       scopeJumpBtn.title = rev.timestamp
-        ? `点击调用本地视频播放器打开《${this.item.name}》${rev.scopeDisplay}并空降到 ${rev.timestamp}`
+        ? `点击调用本地视频播放器打开《${this.item.name}》${rev.scopeDisplay}并空降到 ${rev.timestamp}${playerTip}`
         : canSeekEpisode
-        ? `点击调用本地视频播放器打开《${this.item.name}》${rev.scopeDisplay}`
+        ? `点击调用本地视频播放器打开《${this.item.name}》${rev.scopeDisplay}${playerTip}`
         : "全剧总评";
 
       scopeJumpBtn.onclick = async (e) => {
@@ -1944,7 +2055,7 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
         if (indexInAll > 0) {
           const next = [...allReviews];
           [next[indexInAll - 1], next[indexInAll]] = [next[indexInAll], next[indexInAll - 1]];
-          await saveAnimeReviewsToNote(this.plugin, this.item, next);
+          if (!await saveAnimeReviewsToNote(this.plugin, this.item, next)) return;
           if (typeof this.onChanged === "function") this.onChanged(this.item);
           this.render({ focusComposerText: false });
         }
@@ -1962,7 +2073,7 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
         if (indexInAll < allReviews.length - 1) {
           const next = [...allReviews];
           [next[indexInAll + 1], next[indexInAll]] = [next[indexInAll], next[indexInAll + 1]];
-          await saveAnimeReviewsToNote(this.plugin, this.item, next);
+          if (!await saveAnimeReviewsToNote(this.plugin, this.item, next)) return;
           if (typeof this.onChanged === "function") this.onChanged(this.item);
           this.render({ focusComposerText: false });
         }
@@ -2050,12 +2161,12 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
         e.preventDefault();
         e.stopPropagation();
         const next = allReviews.filter((_, idx) => idx !== indexInAll);
-        await saveAnimeReviewsToNote(
+        if (!await saveAnimeReviewsToNote(
           this.plugin,
           this.item,
           next,
           `已从《${this.item.name}》的笔记中移除了那条${rev.typeLabel}手札。`
-        );
+        )) return;
         if (typeof this.onChanged === "function") this.onChanged(this.item);
         this.render({ focusComposerText: false });
       };
@@ -2106,12 +2217,12 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
             },
             indexInAll
           );
-          await saveAnimeReviewsToNote(
+          if (!await saveAnimeReviewsToNote(
             this.plugin,
             this.item,
             next,
             `已经帮您把《${this.item.name}》${rev.scopeDisplay} ${rev.timestamp} 的时间点占位补完为正式手札了！`
-          );
+          )) return;
           if (typeof this.onChanged === "function") this.onChanged(this.item);
           this.render({ focusComposerText: false });
         };
@@ -2145,7 +2256,7 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
                 },
                 indexInAll
               );
-              await saveAnimeReviewsToNote(this.plugin, this.item, next);
+              if (!await saveAnimeReviewsToNote(this.plugin, this.item, next)) return;
               this.render({ focusComposerText: false });
             });
           }
@@ -2252,7 +2363,7 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
                   },
                   indexInAll
                 );
-                await saveAnimeReviewsToNote(this.plugin, this.item, next);
+                if (!await saveAnimeReviewsToNote(this.plugin, this.item, next)) return;
                 if (typeof this.onChanged === "function") this.onChanged(this.item);
                 this.render({ focusComposerText: false });
               };
@@ -2466,13 +2577,17 @@ function openAnimeReviewStudioModal(plugin, item, options = {}) {
 
         const next = [...allReviews];
         next[indexInAll] = updatedEntry;
-        this.editingReviewId = null;
-        await saveAnimeReviewsToNote(
+        if (editWrap.inert) return;
+        editWrap.inert = true;
+        try {
+        if (!await saveAnimeReviewsToNote(
           this.plugin,
           this.item,
           next,
           `已经帮您更新了《${this.item.name}》${updatedEntry.scopeDisplay}的${updatedEntry.typeLabel}手札。`
-        );
+        )) return;
+        } finally { editWrap.inert = false; }
+        this.editingReviewId = null;
         if (typeof this.onChanged === "function") this.onChanged(this.item);
         this.render({ focusComposerText: false });
       };
@@ -2504,18 +2619,23 @@ function getReviewStudioStyles() {
     ".curator-gallery-quiet-link.is-review-link.has-reviews{color:#8f683d;}",
 
     /* 2. 观片手札工作台弹窗主体 */
-    ".curator-review-studio{display:flex;flex-direction:column;gap:12px;color:var(--text-normal);}",
-    ".curator-rs-header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-bottom:10px;border-bottom:1px solid var(--background-modifier-border);}",
-    ".curator-rs-header-left{display:flex;align-items:center;gap:12px;min-width:0;flex:1;}",
-    ".curator-rs-cover-box{width:46px;height:64px;border-radius:6px;overflow:hidden;flex-shrink:0;border:1px solid var(--background-modifier-border);background:var(--background-secondary);display:flex;align-items:center;justify-content:center;}",
+    ".curator-review-studio{container:rs / inline-size;display:flex;flex-direction:column;gap:12px;color:var(--text-normal);}",
+    ".curator-rs-header{display:flex;align-items:center;justify-content:space-between;gap:8px 14px;flex-wrap:nowrap;padding:0 32px 10px 0;border-bottom:1px solid var(--background-modifier-border);}",
+    ".curator-rs-header-left{display:flex;align-items:center;gap:10px;min-width:0;flex:1 1 auto;}",
+    ".curator-rs-cover-box{width:40px;height:56px;border-radius:6px;overflow:hidden;flex-shrink:0;border:1px solid var(--background-modifier-border);background:var(--background-secondary);display:flex;align-items:center;justify-content:center;}",
     ".curator-rs-cover-img{width:100%;height:100%;object-fit:cover;display:block;}",
-    ".curator-rs-title-col{display:flex;flex-direction:column;gap:3px;min-width:0;}",
-    ".curator-rs-kicker{font-size:9.5px;font-weight:700;letter-spacing:0.12em;color:#8f683d;text-transform:uppercase;}",
-    ".curator-rs-title{margin:0;font-size:1.15em;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
-    ".curator-rs-meta-sub{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--text-muted);}",
-    ".curator-rs-meta-chip{padding:1px 7px;border-radius:4px;background:var(--background-secondary);border:1px solid var(--background-modifier-border);}",
-    ".curator-rs-meta-chip.is-local-ready{background:rgba(58,125,92,0.12);border-color:rgba(58,125,92,0.32);color:#2c6b49;font-weight:600;}",
-    ".curator-rs-header-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}",
+    ".curator-rs-title-col{display:flex;flex-direction:column;gap:2px;min-width:0;flex:0 1 auto;}",
+    ".curator-rs-kicker{font-size:11.5px;font-weight:700;letter-spacing:0.08em;color:#8f683d;line-height:1.25;}",
+    ".curator-rs-title{margin:0;font-size:1.1em;font-weight:700;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+    ".curator-rs-meta-sub{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;font-size:12px;color:var(--text-muted);margin-top:2px;min-width:0;}",
+    ".curator-rs-meta-sub .curator-state-pill{white-space:nowrap;flex-shrink:0;line-height:1.35;}",
+    ".curator-rs-meta-chip{padding:1px 7px;border-radius:4px;background:var(--background-secondary);border:1px solid var(--background-modifier-border);white-space:nowrap;flex-shrink:0;line-height:1.35;}",
+    ".curator-rs-header-actions{display:flex;align-items:center;justify-content:flex-end;gap:5px;flex-wrap:nowrap;flex:0 0 auto;}",
+    ".curator-rs-header-actions .curator-dl-btn{padding:4px 9px !important;line-height:1.3;white-space:nowrap;}",
+    ".curator-rs-rate-btn.has-score{border-color:color-mix(in srgb,var(--bm7-gold,#c6933b) 55%,var(--background-modifier-border)) !important;background:color-mix(in srgb,var(--bm7-gold,#c6933b) 15%,var(--bm7-surface-2,var(--background-secondary))) !important;color:color-mix(in srgb,var(--bm7-gold,#b57e22) 85%,var(--bm7-ink,var(--text-normal))) !important;}",
+    ".curator-rs-rate-btn.has-score:hover{border-color:var(--bm7-gold,#c6933b) !important;color:var(--bm7-gold,#b57e22) !important;}",
+    ".bm-rs-overflow[hidden]{display:none!important}.curator-rs-header .curator-dl-btn{white-space:nowrap;flex:none}.curator-rs-header{min-width:0;min-height:72px;box-sizing:border-box;flex-shrink:0}.curator-rs-meta-sub{overflow:hidden}.curator-rs-meta-chip{min-width:0;flex:0 1 auto!important;overflow:hidden;text-overflow:ellipsis}.curator-rs-title{max-width:100%}.bm7-root button.bm-rs-item{width:100%!important;background:transparent!important;box-shadow:none!important;color:var(--bm7-ink)!important;border:0!important;display:flex;align-items:center;justify-content:flex-start;gap:7px;min-height:34px!important}.bm7-root button.bm-rs-item:hover{background:var(--bm7-accent-soft)!important}",
+    "@container rs (max-width:690px){.curator-rs-header .bm-rs-copy{display:none!important}}@container rs (max-width:570px){.curator-rs-header .bm-rs-side{display:none!important}}@container rs (max-width:490px){.curator-rs-header .bm-rs-note{display:none!important}.curator-rs-header,.curator-rs-header-left{gap:5px}.curator-rs-cover-box{display:none}}@container rs (max-width:385px){.curator-rs-header .bm-rs-talk{display:none!important}.curator-rs-kicker{letter-spacing:0}.curator-rs-header-left{gap:3px}.curator-rs-title{font-size:14px}}",
 
     /* 3. 看番暂停期极速秒记创作台 */
     ".curator-rs-composer{display:flex;flex-direction:column;gap:8px;padding:11px 13px;border-radius:10px;border:1px solid color-mix(in srgb, #8f683d 34%, var(--background-modifier-border));background:color-mix(in srgb, var(--background-secondary) 72%, #f7f0e4 28%);transition:border-color .15s ease,box-shadow .15s ease;}",
@@ -2662,14 +2782,6 @@ function getReviewStudioStyles() {
     ".curator-unified-workspace .curator-mount-active-desk{margin-bottom:0;padding:0;border:none;background:transparent;}",
     ".curator-unified-workspace .curator-mount-catalog{margin-bottom:0;}",
 
-    /* 7.三维档案室随附纸页中的手札气泡卡片 */
-    ".atelier-review-bubbles-list{display:flex;flex-direction:column;gap:8px;margin-top:8px;}",
-    ".atelier-review-bubble{padding:8px 10px;border-radius:7px;border:1px solid rgba(143,104,61,0.3);border-left:3px solid #3b6998;background:rgba(255,252,245,0.75);display:flex;flex-direction:column;gap:4px;}",
-    ".atelier-review-bubble.is-short{border-left-color:#8f683d;}",
-    ".atelier-review-bubble.is-long{border-left-color:#9e4238;}",
-    ".atelier-review-bubble.is-placeholder{border-style:dashed;border-left-color:#d4822a;}",
-    ".atelier-review-bubble-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:11px;font-weight:700;color:#5a432b;}",
-    ".atelier-review-bubble-text{font-size:12px;line-height:1.5;color:#2c2218;white-space:pre-wrap;}"
   ].join("\n");
 }
 

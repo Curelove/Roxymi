@@ -1315,7 +1315,7 @@ function computeAnimeCrossSiteProfile(plugin, item, customWeights = null) {
 }
 
 /**
- * 为「仅展示单一评分更美观」的位置（追番舞台封面、全部番剧卡片、列表列、3D 展厅）返回当前优先展示的评分。
+ * 为「仅展示单一评分更美观」的位置（追番舞台封面、全部番剧卡片、列表列）返回当前优先展示的评分。
  * 默认显示 Bangumi；用户切换优先源后，若该作品尚未同步所选平台分数则优雅回退至 Bangumi（并注明来源角标）。
  */
 function getPreferredDisplayRating(plugin, item, overrideSourceId = "") {

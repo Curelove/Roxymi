@@ -17,6 +17,9 @@ const {
   tryRequireNode,
   isDesktopNodeAvailable,
   isMobileEnv,
+  openExternalUriCrossPlatform,
+  getStandaloneHostBridge,
+  isStandaloneDesktop,
   crossPlatformPath: path,
   crossPlatformFs: fs
 } = require("./platform-env.js");
@@ -25,6 +28,11 @@ const preferenceCascade = require("./preference-cascade-service.js");
 const OFFICIAL_QBITTORRENT_URL = "https://www.qbittorrent.org/download";
 
 const ARIA2_PRESETS = Object.freeze({
+  fluxdown: {
+    id: "fluxdown",
+    label: "FluxDown（默认 17800）",
+    url: "http://127.0.0.1:17800/jsonrpc"
+  },
   motrix: {
     id: "motrix",
     label: "Motrix（默认 16800）",
@@ -69,15 +77,15 @@ const DOWNLOADER_CATALOG = Object.freeze([
   },
   {
     id: "aria2_rpc",
-    name: "Motrix / Aria2",
-    shortName: "Motrix / Aria2",
+    name: "FluxDown / Motrix / Aria2",
+    shortName: "FluxDown / Motrix / Aria2",
     tier: 1,
     tierBadge: "RPC 直连",
     canAutoSaveToFolder: true,
     canAutoFollow: true,
     copiesSavePath: false,
     desktopOnly: false,
-    desc: "经 JSON-RPC 直连指定 dir 落盘至番剧目录，支持 Motrix (16800) 与 Aria2 (6800) 自动追更"
+    desc: "通过 aria2 兼容接口指定目录、查看进度和自动追更"
   },
   {
     id: "bitcomet",
@@ -240,49 +248,24 @@ async function copyTextSafe(text) {
 }
 
 function openExternalUriSafe(uri) {
-  const clean = String(uri || "").trim();
-  if (!clean) return false;
-  if (isDesktopNodeAvailable()) {
-    try {
-      const electron = tryRequireNode("electron");
-      if (electron?.shell && typeof electron.shell.openExternal === "function") {
-        electron.shell.openExternal(clean);
-        return true;
-      }
-    } catch (_) {}
-  }
-  try {
-    if (typeof document !== "undefined" && document.body) {
-      const a = document.createElement("a");
-      a.href = clean;
-      a.style.display = "none";
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(() => {
-        try {
-          a.remove();
-        } catch (_) {}
-      }, 300);
-      return true;
-    }
-  } catch (_) {}
-  try {
-    if (typeof window !== "undefined" && typeof window.open === "function") {
-      window.open(clean);
-      return true;
-    }
-  } catch (_) {}
-  return false;
+  return openExternalUriCrossPlatform(uri);
 }
 
 function openLocalFileWithShell(filePath) {
   const clean = String(filePath || "").trim();
-  if (!clean || !isDesktopNodeAvailable()) return false;
+  if (!clean || !isDesktopNodeAvailable() || /[\x00-\x1F\x7F]/.test(clean)) return false;
   try {
-    const electron = tryRequireNode("electron");
-    if (electron?.shell && typeof electron.shell.openPath === "function") {
-      electron.shell.openPath(clean);
+    const bridge = typeof getStandaloneHostBridge === "function" ? getStandaloneHostBridge() : null;
+    if (bridge && typeof bridge.openPath === "function") {
+      bridge.openPath(clean).catch(() => {});
       return true;
+    }
+    if (!isStandaloneDesktop()) {
+      const electron = tryRequireNode("electron");
+      if (electron?.shell && typeof electron.shell.openPath === "function") {
+        electron.shell.openPath(clean);
+        return true;
+      }
     }
   } catch (_) {}
   return false;
@@ -306,12 +289,39 @@ function normalizeBaseUrl(rawUrl, fallback = "") {
   return s.replace(/\/+$/, "");
 }
 
+function rpcPresetForUrl(url) {
+  const endpoint = String(url || "").trim();
+  return Object.values(ARIA2_PRESETS).find(p => p.url === endpoint)?.id || "custom";
+}
+
+function rpcDisplayName(url) {
+  return { fluxdown: "FluxDown", motrix: "Motrix", aria2: "Aria2" }[rpcPresetForUrl(url)] || "下载器";
+}
+
+// An address override must never implicitly carry the saved endpoint's credentials.
+function rpcSecret(plugin, cfg, url) {
+  if (cfg.secret !== undefined) return cfg.secret;
+  return url === getEffectiveAria2RpcUrl(plugin) ? plugin?.settings?.aria2RpcSecret || "" : "";
+}
+
+function qbCredentials(plugin, cfg, url) {
+  const saved = url === getEffectiveQbWebUiUrl(plugin) ? plugin?.settings : null;
+  return {
+    username: cfg.username ?? saved?.qbWebUiUsername ?? "",
+    password: cfg.password ?? saved?.qbWebUiPassword ?? ""
+  };
+}
+
 function getEffectiveAria2RpcUrl(plugin, overrideCfg = null) {
   const s = (plugin && plugin.settings) || {};
   const preset = String(overrideCfg?.preset ?? s.aria2RpcPreset ?? "motrix").trim().toLowerCase();
   const customUrl = String(overrideCfg?.url ?? s.aria2RpcUrl ?? "").trim();
+  if (overrideCfg?.preset && overrideCfg.url === undefined && ARIA2_PRESETS[preset]?.url) {
+    return ARIA2_PRESETS[preset].url;
+  }
   if (customUrl) return customUrl;
-  if (preset === "aria2") return ARIA2_PRESETS.aria2.url;
+  if (preset === "custom") return "";
+  if (ARIA2_PRESETS[preset]?.url) return ARIA2_PRESETS[preset].url;
   return ARIA2_PRESETS.motrix.url;
 }
 
@@ -360,13 +370,13 @@ async function sendDownloaderHttpRequest({
         const req = netMod.request(
           {
             protocol: parsed.protocol,
-            hostname: parsed.hostname,
+            hostname: parsed.hostname.replace(/^\[|\]$/g, ""),
             port: parsed.port || (isHttps ? 443 : 80),
             path: `${parsed.pathname}${parsed.search}`,
             method,
             headers: reqHeaders,
             timeout: timeoutMs,
-            rejectUnauthorized: false
+            rejectUnauthorized: true
           },
           (res) => {
             const chunks = [];
@@ -443,6 +453,7 @@ async function sendDownloaderHttpRequest({
         method,
         headers,
         body: body || undefined,
+        redirect: "error",
         signal: controller ? controller.signal : undefined
       });
       const hdrs = {};
@@ -595,12 +606,13 @@ function buildQbWebUiAddRequest(targets, savePath = "", options = {}) {
 function extractSidCookie(headers) {
   if (!headers || typeof headers !== "object") return "";
   const raw = headers["set-cookie"] || headers["Set-Cookie"] || "";
-  const list = Array.isArray(raw) ? raw : [String(raw)];
-  for (const item of list) {
-    const m = String(item || "").match(/(SID=[^;\s]+)/i);
-    if (m && m[1]) return m[1];
-  }
-  return "";
+  // qB 5.2+ can return QBT_SID_<port>, older releases use SID. Preserve
+  // configured names and do not forward unrelated proxy cookies or attributes.
+  const pairs = (Array.isArray(raw) ? raw : [String(raw)])
+    .flatMap(s => String(s).split(/,(?=\s*[\w.-]+=)/))
+    .map(s => s.trim().split(";")[0])
+    .filter(s => /^[\w.-]+=[^\s;,]+$/.test(s));
+  return pairs.find(s => /^(?:QBT_SID_\d+|SID)=/i.test(s)) || (pairs.length === 1 ? pairs[0] : "");
 }
 
 async function loginQbWebUi(baseUrl, username = "", password = "", timeoutMs = 4000) {
@@ -620,13 +632,16 @@ async function loginQbWebUi(baseUrl, username = "", password = "", timeoutMs = 4
   });
   const txt = String(resp.text || "").trim();
   const cookie = extractSidCookie(resp.headers);
-  if (resp.status >= 200 && resp.status < 300 && /^ok\.?$/i.test(txt)) {
+  if (cookie && (resp.status === 204 || (resp.status === 200 && /^ok\.?$/i.test(txt)))) {
     return { ok: true, cookie };
   }
   return {
     ok: false,
     cookie: "",
-    error: txt === "Fails." ? "WebUI 用户名或密码不正确" : `WebUI 登录失败（HTTP ${resp.status}）`
+    error: resp.status === 401 || txt === "Fails." ? "WebUI 用户名或密码不正确"
+      : resp.status === 403 ? "WebUI 拒绝登录，请检查访问限制和账号设置"
+      : !cookie && (resp.status === 200 || resp.status === 204) ? "未收到 WebUI 会话，请检查接口地址与反向代理"
+      : `WebUI 登录失败（HTTP ${resp.status}）`
   };
 }
 
@@ -1174,8 +1189,7 @@ async function testDownloaderConnection(plugin, adapterId, cfg = {}) {
 
   if (id === "qb_webui") {
     const baseUrl = getEffectiveQbWebUiUrl(plugin, cfg);
-    const username = cfg.username !== undefined ? cfg.username : plugin?.settings?.qbWebUiUsername || "";
-    const password = cfg.password !== undefined ? cfg.password : plugin?.settings?.qbWebUiPassword || "";
+    const { username, password } = qbCredentials(plugin, cfg, baseUrl);
     if (!/^https?:\/\//i.test(baseUrl)) {
       return { ok: false, adapterId: id, message: "请输入以 http:// 或 https:// 开头的 qBittorrent WebUI 地址" };
     }
@@ -1207,7 +1221,7 @@ async function testDownloaderConnection(plugin, adapterId, cfg = {}) {
           timeoutMs: Number(cfg.timeoutMs) || 3500
         });
       }
-      if (verResp.status >= 200 && verResp.status < 300 && verResp.text) {
+      if (verResp.status >= 200 && verResp.status < 300 && /^v?\d+\.\d+/i.test(verResp.text?.trim())) {
         const version = verResp.text.trim();
         return {
           ok: true,
@@ -1235,7 +1249,7 @@ async function testDownloaderConnection(plugin, adapterId, cfg = {}) {
 
   if (id === "aria2_rpc") {
     const rpcUrl = getEffectiveAria2RpcUrl(plugin, cfg);
-    const secret = cfg.secret !== undefined ? cfg.secret : plugin?.settings?.aria2RpcSecret || "";
+    const secret = rpcSecret(plugin, cfg, rpcUrl);
     if (!/^https?:\/\//i.test(rpcUrl)) {
       return { ok: false, adapterId: id, message: "请输入有效的 JSON-RPC 地址（如 http://127.0.0.1:16800/jsonrpc）" };
     }
@@ -1252,14 +1266,13 @@ async function testDownloaderConnection(plugin, adapterId, cfg = {}) {
       try {
         json = JSON.parse(resp.text || "{}");
       } catch (_) {}
-      if (resp.status >= 200 && resp.status < 300 && json && json.result && json.result.version) {
-        const isMotrixPort = /:16800\b/.test(rpcUrl);
+      if (resp.status >= 200 && resp.status < 300 && json?.id === payload.id && !json.error && json.result?.version) {
         return {
           ok: true,
           adapterId: id,
           version: String(json.result.version),
           latencyMs: Date.now() - started,
-          message: `连接成功 · ${isMotrixPort ? "Motrix / " : ""}Aria2 ${json.result.version}（${Date.now() - started}ms）`
+          message: `连接成功 · ${rpcDisplayName(rpcUrl)}（兼容接口 ${json.result.version}）（${Date.now() - started}ms）`
         };
       }
       const rpcErr = json?.error?.message || `HTTP ${resp.status}`;
@@ -1268,7 +1281,7 @@ async function testDownloaderConnection(plugin, adapterId, cfg = {}) {
         adapterId: id,
         latencyMs: Date.now() - started,
         message: /Unauthorized/i.test(rpcErr)
-          ? "RPC 密钥验证失败，请核对 Aria2 / Motrix 密钥。"
+          ? "请核对下载器的访问令牌或 RPC 密钥。"
           : `RPC 接口响应异常：${rpcErr}`
       };
     } catch (err) {
@@ -1276,7 +1289,7 @@ async function testDownloaderConnection(plugin, adapterId, cfg = {}) {
         ok: false,
         adapterId: id,
         latencyMs: Date.now() - started,
-        message: `无法连接 ${rpcUrl}（请先启动 Motrix 或 Aria2，${err?.message || "连接被拒绝"}）`
+        message: `无法连接 ${rpcUrl}（请先启动下载器并开启 aria2 RPC 兼容接口，${err?.message || "连接被拒绝"}）`
       };
     }
   }
@@ -1388,20 +1401,21 @@ async function detectAllDownloaders(plugin, options = {}) {
       };
     }
     if (meta.id === "aria2_rpc") {
-      const installed = Boolean(aria2Probe.ok || motrixExe);
+      const localMotrix = rpcPresetForUrl(getEffectiveAria2RpcUrl(plugin)) === "motrix" && motrixExe;
+      const installed = Boolean(aria2Probe.ok || localMotrix);
       return {
         ...meta,
         installed,
         running: Boolean(aria2Probe.ok),
         available: true,
-        recommended: Boolean(aria2Probe.ok || (!qbCli.installed && motrixExe)),
-        exePath: motrixExe,
+        recommended: Boolean(aria2Probe.ok || (!qbCli.installed && localMotrix)),
+        exePath: localMotrix || "",
         version: aria2Probe.version || "",
         statusLabel: aria2Probe.ok
           ? `RPC 已连通 ${aria2Probe.version || ""}`.trim()
-          : motrixExe
+          : localMotrix
           ? "已装 Motrix（启动后直连）"
-          : "需启动 Motrix / Aria2"
+          : "需启动下载器并开启 RPC"
       };
     }
     if (meta.id === "bitcomet") {
@@ -1688,8 +1702,7 @@ async function dispatchDownloadTargets(plugin, item, rawTargets, options = {}) {
   // 第一档 B：qBittorrent WebUI HTTP API
   if (adapterId === "qb_webui") {
     const baseUrl = getEffectiveQbWebUiUrl(plugin, options);
-    const username = options.username !== undefined ? options.username : plugin?.settings?.qbWebUiUsername || "";
-    const password = options.password !== undefined ? options.password : plugin?.settings?.qbWebUiPassword || "";
+    const { username, password } = qbCredentials(plugin, options, baseUrl);
     if (!/^https?:\/\//i.test(baseUrl)) {
       return { ok: false, adapterId, tier: 1, reason: "请先配置有效的 qBittorrent WebUI 地址" };
     }
@@ -1728,8 +1741,8 @@ async function dispatchDownloadTargets(plugin, item, rawTargets, options = {}) {
     const reqPack = buildQbWebUiAddRequest(payloadTargets, nativeSavePath, {
       addStopped: Boolean(options.addStopped)
     });
-    if (reqPack.totalCount === 0) {
-      return { ok: false, adapterId, tier: 1, reason: "没有可发送至 qB WebUI 的磁力或种子" };
+    if (reqPack.totalCount !== targets.length || reqPack.totalCount === 0) {
+      return { ok: false, adapterId, tier: 1, reason: "部分任务缺少可用的磁力或种子，未提交至 qB WebUI" };
     }
 
     try {
@@ -1762,22 +1775,52 @@ async function dispatchDownloadTargets(plugin, item, rawTargets, options = {}) {
           reason: "qBittorrent WebUI 拒绝访问，请检查用户名密码或本地跳过验证设置"
         };
       }
-      if (resp.status >= 200 && resp.status < 300) {
+      if (resp.status === 200 || resp.status === 202) {
+        const text = String(resp.text || "").trim();
+        let accepted = reqPack.totalCount, pending = 0;
+        if (!/^ok\.?$/i.test(text)) {
+          let data;
+          try { data = JSON.parse(text); } catch (_) {}
+          const counts = [data?.success_count, data?.pending_count, data?.failure_count];
+          if (!counts.every(v => Number.isSafeInteger(v) && v >= 0) ||
+              counts[0] + counts[1] + counts[2] !== reqPack.totalCount) {
+            return { ok: false, adapterId, tier: 1, reason: "未收到有效的 qBittorrent 接收确认，请先核对下载器中的任务" };
+          }
+          accepted = counts[0] + counts[1];
+          pending = counts[1];
+          if (accepted < reqPack.totalCount) {
+            // A partial batch is unordered. Only link confirmed hashes to their
+            // own episodes. Pending URLs without identifiers stay unconfirmed.
+            const ids = new Set((Array.isArray(data.added_torrent_ids) ? data.added_torrent_ids : [])
+              .map(id => String(id).toLowerCase()).filter(id => /^[a-f0-9]{40}$/.test(id)));
+            const acceptedIndexes = [];
+            if (ids.size === counts[0]) {
+              targets.forEach((target, i) => {
+                const uri = typeof target === "string" ? target : target?.magnetUrl;
+                const hash = target?.infoHash || String(uri || "").match(/urn:btih:([a-f0-9]{40})(?:&|$)/i)?.[1];
+                if (hash && ids.delete(String(hash).toLowerCase())) acceptedIndexes.push(i);
+              });
+            }
+            if (acceptedIndexes.length) {
+              const count = acceptedIndexes.length;
+              return { ok: true, adapterId, tier: 1, dispatchedCount: count, acceptedIndexes,
+                savePath, pendingCount: pending, failedCount: counts[2],
+                userNotice: 'qBittorrent 已确认 ' + count + ' 项，另有 ' + (targets.length - count) + ' 项未确认，请核对下载器' };
+            }
+            return { ok: false, adapterId, tier: 1, dispatchedCount: accepted,
+              reason: `qBittorrent 已接收 ${accepted} 项，另有 ${counts[2]} 项失败，请核对下载器中的任务` };
+          }
+        }
         return {
-          ok: true,
-          adapterId,
-          tier: 1,
-          dispatchedCount: reqPack.totalCount,
-          torrentFileHitCount,
-          savePath,
-          userNotice: `已通过 qBittorrent WebUI 投递 ${reqPack.totalCount} 项任务至番剧目录`
+          ok: true, adapterId, tier: 1, dispatchedCount: accepted,
+          torrentFileHitCount, savePath, pendingCount: pending,
+          userNotice: `qBittorrent 已接收 ${accepted} 项任务${pending ? `，其中 ${pending} 项等待解析` : ""}`
         };
       }
       return {
-        ok: false,
-        adapterId,
-        tier: 1,
-        reason: `qBittorrent WebUI 投递失败（HTTP ${resp.status}：${resp.text || "未知错误"}）`
+        ok: false, adapterId, tier: 1,
+        reason: resp.status === 409 ? "qBittorrent 未新增任务，请检查是否重复或链接失效"
+          : `qBittorrent WebUI 投递失败（HTTP ${resp.status}）`
       };
     } catch (err) {
       return {
@@ -1792,12 +1835,12 @@ async function dispatchDownloadTargets(plugin, item, rawTargets, options = {}) {
   // 第一档 C：Aria2 / Motrix JSON-RPC
   if (adapterId === "aria2_rpc") {
     const rpcUrl = getEffectiveAria2RpcUrl(plugin, options);
-    const secret = options.secret !== undefined ? options.secret : plugin?.settings?.aria2RpcSecret || "";
+    const secret = rpcSecret(plugin, options, rpcUrl);
     if (!/^https?:\/\//i.test(rpcUrl)) {
-      return { ok: false, adapterId, tier: 1, reason: "请先配置有效的 Motrix / Aria2 JSON-RPC 地址" };
+      return { ok: false, adapterId, tier: 1, reason: "请先配置有效的 下载器 JSON-RPC 地址" };
     }
 
-    let okCount = 0;
+    const acceptedIndexes = [];
     let torrentFileHitCount = 0;
     let lastError = "";
 
@@ -1813,7 +1856,6 @@ async function dispatchDownloadTargets(plugin, item, rawTargets, options = {}) {
               const b64 = typeof Buffer !== "undefined" ? Buffer.from(bytes).toString("base64") : "";
               if (b64) {
                 rpcPayload = buildAria2AddTorrentPayload(b64, nativeSavePath, secret, `bm-tor-${Date.now()}-${i}`);
-                torrentFileHitCount++;
               }
             }
           } catch (_) {}
@@ -1837,8 +1879,10 @@ async function dispatchDownloadTargets(plugin, item, rawTargets, options = {}) {
         try {
           json = JSON.parse(resp.text || "{}");
         } catch (_) {}
-        if (resp.status >= 200 && resp.status < 300 && json && json.result) {
-          okCount++;
+        if (resp.status >= 200 && resp.status < 300 && !json?.error &&
+            json?.id === rpcPayload.id && typeof json.result === "string" && json.result.trim()) {
+          acceptedIndexes.push(i);
+          if (rpcPayload.method === "aria2.addTorrent") torrentFileHitCount++;
         } else {
           lastError = json?.error?.message || `HTTP ${resp.status}`;
         }
@@ -1847,23 +1891,19 @@ async function dispatchDownloadTargets(plugin, item, rawTargets, options = {}) {
       }
     }
 
-    if (okCount > 0) {
-      const isMotrix = /:16800\b/.test(rpcUrl);
+    if (acceptedIndexes.length > 0) {
+      const count = acceptedIndexes.length, missing = targets.length - count;
       return {
-        ok: true,
-        adapterId,
-        tier: 1,
-        dispatchedCount: okCount,
-        torrentFileHitCount,
-        savePath,
-        userNotice: `已通过 ${isMotrix ? "Motrix" : "Aria2"} RPC 直投 ${okCount} 项任务至番剧目录`
+        ok: true, adapterId, tier: 1, dispatchedCount: count, acceptedIndexes,
+        torrentFileHitCount, savePath, failedCount: missing,
+        userNotice: `${rpcDisplayName(rpcUrl)} 已接收 ${count} 项任务${missing ? `，另有 ${missing} 项未确认，请核对下载器` : ""}`
       };
     }
     return {
       ok: false,
       adapterId,
       tier: 1,
-      reason: `Motrix / Aria2 投递失败：${lastError || "请确认客户端已启动且 RPC 端口正确"}`
+      reason: `下载器投递失败：${lastError || "请确认客户端已启动且 RPC 端口正确"}`
     };
   }
 
@@ -2179,18 +2219,20 @@ function classifyAria2TaskState(taskObj = {}) {
 }
 
 async function ensureQbWebUiSessionCookie(plugin, baseUrl, options = {}) {
-  const cached = _qbSidCache.get(baseUrl);
-  if (cached && Date.now() - cached.ts < QB_SID_TTL_MS && !options.forceRelogin) {
-    return { ok: true, cookie: cached.cookie };
-  }
-  const username = options.username !== undefined ? options.username : plugin?.settings?.qbWebUiUsername || "";
-  const password = options.password !== undefined ? options.password : plugin?.settings?.qbWebUiPassword || "";
+  const { username, password } = qbCredentials(plugin, options, baseUrl);
   if (!username && !password) {
+    _qbSidCache.delete(baseUrl);
     return { ok: true, cookie: "" };
   }
+  const cached = _qbSidCache.get(baseUrl);
+  if (cached?.plugin === plugin && cached?.username === username && cached?.password === password &&
+      cached && Date.now() - cached.ts < QB_SID_TTL_MS && !options.forceRelogin) {
+    return { ok: true, cookie: cached.cookie };
+  }
+  _qbSidCache.delete(baseUrl);
   const loginRes = await loginQbWebUi(baseUrl, username, password, Number(options.timeoutMs) || 3000);
   if (loginRes.ok) {
-    _qbSidCache.set(baseUrl, { cookie: loginRes.cookie, ts: Date.now() });
+    _qbSidCache.set(baseUrl, { plugin, username, password, cookie: loginRes.cookie, ts: Date.now() });
     return { ok: true, cookie: loginRes.cookie };
   }
   return loginRes;
@@ -2203,7 +2245,7 @@ async function queryQbWebUiTorrents(plugin, options = {}) {
   }
   const timeoutMs = Number(options.timeoutMs) || 2600;
   try {
-    let authRes = await ensureQbWebUiSessionCookie(plugin, baseUrl, { timeoutMs });
+    let authRes = await ensureQbWebUiSessionCookie(plugin, baseUrl, { ...options, timeoutMs });
     if (!authRes.ok) {
       return { ok: false, channel: "qb_webui", webuiReachable: true, needsAuth: true, error: authRes.error, tasks: [] };
     }
@@ -2217,8 +2259,7 @@ async function queryQbWebUiTorrents(plugin, options = {}) {
     });
     if (resp.status === 403 || resp.status === 401) {
       _qbSidCache.delete(baseUrl);
-      const username = options.username !== undefined ? options.username : plugin?.settings?.qbWebUiUsername || "";
-      const password = options.password !== undefined ? options.password : plugin?.settings?.qbWebUiPassword || "";
+      const { username, password } = qbCredentials(plugin, options, baseUrl);
       if (!username && !password) {
         return {
           ok: false,
@@ -2229,7 +2270,7 @@ async function queryQbWebUiTorrents(plugin, options = {}) {
           tasks: []
         };
       }
-      authRes = await ensureQbWebUiSessionCookie(plugin, baseUrl, { timeoutMs, forceRelogin: true });
+      authRes = await ensureQbWebUiSessionCookie(plugin, baseUrl, { ...options, timeoutMs, forceRelogin: true });
       if (!authRes.ok) {
         return { ok: false, channel: "qb_webui", webuiReachable: true, needsAuth: true, error: authRes.error, tasks: [] };
       }
@@ -2243,11 +2284,11 @@ async function queryQbWebUiTorrents(plugin, options = {}) {
     }
     if (resp.status >= 200 && resp.status < 300) {
       _qbWebUiOfflineCache.delete(baseUrl);
-      let list = [];
-      try {
-        const parsed = JSON.parse(resp.text || "[]");
-        if (Array.isArray(parsed)) list = parsed;
-      } catch (_) {}
+      let list;
+      try { list = JSON.parse(resp.text); } catch (_) {}
+      if (!Array.isArray(list)) {
+        return { ok: false, channel: "qb_webui", webuiReachable: true, error: "未收到 qBittorrent 任务列表，请核对 WebUI 地址", tasks: [] };
+      }
       const tasks = list.map((t) => classifyQbTorrentState(t?.state, t));
       return {
         ok: true,
@@ -2277,7 +2318,7 @@ async function queryQbWebUiTorrents(plugin, options = {}) {
 
 async function queryAria2RpcTasks(plugin, options = {}) {
   const rpcUrl = getEffectiveAria2RpcUrl(plugin, options);
-  const secret = options.secret !== undefined ? options.secret : plugin?.settings?.aria2RpcSecret || "";
+  const secret = rpcSecret(plugin, options, rpcUrl);
   if (!/^https?:\/\//i.test(rpcUrl)) {
     return { ok: false, channel: "aria2_rpc", error: "RPC 地址无效", tasks: [] };
   }
@@ -2340,7 +2381,7 @@ async function queryAria2RpcTasks(plugin, options = {}) {
     }
     return { ok: true, channel: "aria2_rpc", tasks };
   } catch (err) {
-    return { ok: false, channel: "aria2_rpc", error: err?.message || "无法连接 Motrix / Aria2 RPC", tasks: [] };
+    return { ok: false, channel: "aria2_rpc", error: err?.message || "无法连接下载器 RPC", tasks: [] };
   }
 }
 
@@ -2390,7 +2431,7 @@ async function controlLiveDownloadTask(plugin, channel, taskIdOrHash, action, op
 
   if (ch === "qb_webui" || ch === "qb_webui_auto") {
     const baseUrl = getEffectiveQbWebUiUrl(plugin, options);
-    const authRes = await ensureQbWebUiSessionCookie(plugin, baseUrl, { timeoutMs: 3000 });
+    const authRes = await ensureQbWebUiSessionCookie(plugin, baseUrl, { ...options, timeoutMs: 3000 });
     if (!authRes.ok) return { ok: false, error: authRes.error };
     const headers = {
       "Content-Type": "application/x-www-form-urlencoded",
@@ -2431,7 +2472,7 @@ async function controlLiveDownloadTask(plugin, channel, taskIdOrHash, action, op
 
   if (ch === "aria2_rpc") {
     const rpcUrl = getEffectiveAria2RpcUrl(plugin, options);
-    const secret = String(options.secret !== undefined ? options.secret : plugin?.settings?.aria2RpcSecret || "").trim();
+    const secret = String(rpcSecret(plugin, options, rpcUrl)).trim();
     const method = act === "pause" ? "aria2.pause" : act === "resume" ? "aria2.unpause" : "";
     if (!method) return { ok: false, error: "不支持的操作" };
     const payload = {
@@ -2698,6 +2739,8 @@ module.exports = {
   canDownloaderAutoFollow,
   isLoopbackUrl,
   getEffectiveAria2RpcUrl,
+  rpcPresetForUrl,
+  rpcDisplayName,
   getEffectiveQbWebUiUrl,
   buildAria2GetVersionPayload,
   buildAria2AddTorrentPayload,

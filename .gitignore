@@ -44,3 +44,16 @@ snapshot/
 插件问题截图/
 插件问题视频/
 .playwright-mcp/
+
+# Standalone desktop shell build & Electron artifacts
+desktop/node_modules/
+desktop/app/
+desktop/resources/assets/
+desktop/dist-pkg/
+desktop/.cache/
+.electron-cache/
+
+# Personal model, local proofs and release staging
+qa/
+assets/reading08/
+desktop/dist-public/

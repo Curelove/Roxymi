@@ -7,7 +7,7 @@ var HEADERS = {
   "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"
 };
 var BGM_API_HEADERS = {
-  "User-Agent": "Curelove/bangumi-manager (https://github.com/Curelove/bangumi-manager)",
+  "User-Agent": "Curelove/Roxymi (https://github.com/Curelove/Roxymi)",
   "Accept": "application/json"
 };
 
@@ -1448,7 +1448,7 @@ async function getSubjectTags(subjectId) {
       url: "https://api.bgm.tv/v0/subjects/" + encodeURIComponent(cleanId),
       method: "GET",
       headers: {
-        "User-Agent": "Curelove/bangumi-manager (https://github.com/Curelove/bangumi-manager)",
+        "User-Agent": "Curelove/Roxymi (https://github.com/Curelove/Roxymi)",
         "Accept": "application/json"
       },
       throw: false

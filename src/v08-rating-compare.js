@@ -1448,7 +1448,7 @@ function renderRatingCompareWorkspace(container, ctx = {}) {
                 notifyBadges(id);
                 if (!alive()) return;
                 renderHeader();
-                new Notice(`追番、全部番剧和 3D 展厅的封面角标已改为 ${meta.label} 评分`, 2600);
+                new Notice(`追番、全部番剧的封面角标已改为 ${meta.label} 评分`, 2600);
               }
             }
           },

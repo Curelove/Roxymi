@@ -14,7 +14,11 @@ const {
   isDesktopNodeAvailable,
   isMobileEnv,
   pluginAssetExists,
-  writePluginAssetBinary
+  writePluginAssetBinary,
+  isStandaloneDesktop,
+  resolveBundledPluginAssetAbsPath,
+  getBundledPluginAssetUrl,
+  getPluginAssetResourceUrl
 } = require("./platform-env.js");
 
 const ROXY_PORTRAIT_FILES = {
@@ -247,16 +251,23 @@ function checkRoxyHdPortraitsStatus(plugin) {
   try {
     const fs = tryRequireNode("fs");
     const path = tryRequireNode("path");
-    if (fs && path && absDir) {
+    const standalone = isStandaloneDesktop();
+    if (fs && path && (absDir || standalone)) {
       for (const file of uniqueFiles) {
-        const fullPath = path.join(absDir, file);
-        if (!fs.existsSync(fullPath)) {
-          missingFiles.push(file);
-        } else {
+        const fullPath = absDir ? path.join(absDir, file) : "";
+        let ok = false;
+        if (fullPath && fs.existsSync(fullPath)) {
           const stat = fs.statSync(fullPath);
-          if (!stat || stat.size < 1024) {
-            missingFiles.push(file);
+          ok = Boolean(stat && stat.size >= 1024);
+        } else if (standalone) {
+          const bundled = resolveBundledPluginAssetAbsPath(`assets/roxy/${file}`);
+          if (bundled) {
+            const stat = fs.statSync(bundled);
+            ok = Boolean(stat && stat.size >= 1024);
           }
+        }
+        if (!ok) {
+          missingFiles.push(file);
         }
       }
     } else {
@@ -346,7 +357,6 @@ function normalizeRoxy2DModeSettings(plugin) {
  * 洛琪希不同立绘状态下的嘴部精确坐标与贴条倾角表（基于 1024x1536 像素级测量校准）
  * - hd：对应 7 张高清立绘（roxy_*.png）在 146x219 舞台中的嘴部百分比坐标
  * - chibi2d：对应 8 张 Q 版像素立绘（chibi_*.png）在 138x148 容器中的嘴部百分比坐标
- * - chibi3d：对应三维手办框（66x70 容器）中的嘴部百分比坐标与微缩尺寸
  */
 const BANDAGE_STATE_CANONICAL_MAP = {
   idle: "explain",
@@ -390,17 +400,6 @@ const ROXY_MOUTH_BANDAGE_COORDS = {
     panic: { left: "48.9%", top: "33.9%", w: 23, h: 8.2, rot: 2 },
     overpoke: { left: "49.0%", top: "33.4%", w: 23, h: 8.2, rot: -3 }
   },
-  chibi3d: {
-    idle: { left: "49.2%", top: "34.2%", w: 11.5, h: 4.5, rot: -2 },
-    explain: { left: "49.2%", top: "34.2%", w: 11.5, h: 4.5, rot: -2 },
-    surprised: { left: "48.6%", top: "34.3%", w: 11, h: 4.5, rot: -1 },
-    success: { left: "49.2%", top: "33.4%", w: 12.2, h: 4.8, rot: -2 },
-    blocked: { left: "49.2%", top: "34.6%", w: 11.5, h: 4.5, rot: -3 },
-    warn2: { left: "48.8%", top: "34.5%", w: 11, h: 4.5, rot: -2 },
-    warn: { left: "49.0%", top: "34.3%", w: 11.5, h: 4.5, rot: 2 },
-    panic: { left: "48.9%", top: "33.9%", w: 13.2, h: 5.0, rot: 2 },
-    overpoke: { left: "49.0%", top: "33.4%", w: 13.2, h: 5.0, rot: -3 }
-  }
 };
 
 function applyMouthBandageGeometry(bandageEl, modeKey, stateKey) {
@@ -557,9 +556,8 @@ function playBandageStickOnAnimation(bandageEl, options = {}) {
 function spawnDetachedFallingBandage(sourceBandageEl, options = {}) {
   if (!sourceBandageEl || typeof document === "undefined" || !document.body) return () => {};
   const rect = sourceBandageEl.getBoundingClientRect();
-  const is3D = Boolean(options.is3D);
-  const w = Number(sourceBandageEl.dataset.bandageW) || (rect && rect.width) || (is3D ? 11.5 : 18);
-  const h = Number(sourceBandageEl.dataset.bandageH) || (rect && rect.height) || (is3D ? 4.5 : 6.5);
+  const w = Number(sourceBandageEl.dataset.bandageW) || (rect && rect.width) || 18;
+  const h = Number(sourceBandageEl.dataset.bandageH) || (rect && rect.height) || 6.5;
   const rawRot = Number(sourceBandageEl.dataset.bandageRot);
   const baseRot = Number.isFinite(rawRot) ? rawRot : -2;
 
@@ -591,7 +589,7 @@ function spawnDetachedFallingBandage(sourceBandageEl, options = {}) {
   const scrollLeft0 = scrollEl ? scrollEl.scrollLeft || 0 : 0;
 
   const detachedEl = document.createElement("div");
-  detachedEl.className = `roxy-mouth-bandage roxy-detached-falling-bandage is-visible${is3D ? " is-3d" : ""}`;
+  detachedEl.className = "roxy-mouth-bandage roxy-detached-falling-bandage is-visible";
   const crossSpan = document.createElement("span");
   crossSpan.className = "roxy-mouth-bandage-cross";
   crossSpan.textContent = "×";
@@ -726,11 +724,11 @@ function spawnDetachedFallingBandage(sourceBandageEl, options = {}) {
       // 阶段二：在原世界位置如纸片般随风摇曳偏落并渐隐（364ms ~ 2800ms）
       const fallT = (p - 0.13) / 0.87;
       const swayPhase = fallT * Math.PI * 2.8;
-      const swayAmp = (is3D ? 10 : 16) * (1 - 0.18 * fallT);
-      const driftX = swayDir * ((is3D ? 16 : 26) * Math.pow(fallT, 0.9));
+      const swayAmp = 16 * (1 - 0.18 * fallT);
+      const driftX = swayDir * (26 * Math.pow(fallT, 0.9));
 
       latestDropX = swayDir * 10 + driftX + swayDir * Math.sin(swayPhase) * swayAmp;
-      latestDropY = 3 + (is3D ? 68 : 112) * Math.pow(fallT, 1.08);
+      latestDropY = 3 + 112 * Math.pow(fallT, 1.08);
       latestRot =
         baseRot +
         swayDir * (24 + 28 * fallT) +
@@ -780,7 +778,7 @@ async function downloadRoxyHdPortraitPack(plugin, onProgress) {
     } catch (_) {}
   }
 
-  const REPO_SLUG = "Curelove/bangumi-manager";
+  const REPO_SLUG = "Curelove/Roxymi";
   let downloadedCount = 0;
   const failedFiles = [];
 
@@ -866,22 +864,11 @@ function resolveRoxyAssetUrl(plugin, relativeFile) {
     if (String(relativeFile || "").startsWith("chibi_")) {
       return resolveRoxyChibiAssetUrl(plugin, relativeFile);
     }
-    const cfgDir = String(plugin?.app?.vault?.configDir || ".obsidian").replace(/\\/g, "/").replace(/\/+$/, "");
-    const baseDir =
-      plugin && plugin.manifest && plugin.manifest.dir
-        ? plugin.manifest.dir
-        : `${cfgDir}/plugins/bangumi-manager`;
-    const cleanRel = `${baseDir.replace(/\/$/, "")}/assets/roxy/${relativeFile.replace(/^\//, "")}`;
-    if (
-      plugin &&
-      plugin.app &&
-      plugin.app.vault &&
-      plugin.app.vault.adapter &&
-      typeof plugin.app.vault.adapter.getResourcePath === "function"
-    ) {
-      let resourceUrl = plugin.app.vault.adapter.getResourcePath(cleanRel);
+    const cleanSubRel = `assets/roxy/${String(relativeFile || "").replace(/^\//, "")}`;
+    let resourceUrl = getPluginAssetResourceUrl(plugin, cleanSubRel);
+    if (resourceUrl) {
       const bust = plugin._roxyCoordinator && plugin._roxyCoordinator.assetCacheBust;
-      if (resourceUrl && bust) {
+      if (bust) {
         resourceUrl += (resourceUrl.includes("?") ? "&" : "?") + `v=${bust}`;
       }
       return resourceUrl;
@@ -919,14 +906,23 @@ function resolveRoxyChibiAssetUrl(plugin, fileName) {
       isDesktopNodeAvailable() && typeof adapter.getBasePath === "function"
         ? adapter.getBasePath()
         : "";
+    let existsInVault = false;
     if (fs && path && vaultBase) {
       const absTarget = path.join(vaultBase, baseDir, "assets", "roxy-chibi-sprites", cleanName);
-      if (!fs.existsSync(absTarget)) {
-        return "";
-      }
+      existsInVault = fs.existsSync(absTarget);
+    } else if (typeof adapter.existsSync === "function") {
+      existsInVault = Boolean(adapter.existsSync(cleanRel));
     }
 
-    let resourceUrl = adapter.getResourcePath(cleanRel);
+    let resourceUrl = "";
+    if (!existsInVault && isStandaloneDesktop()) {
+      if (resolveBundledPluginAssetAbsPath(`assets/roxy-chibi-sprites/${cleanName}`)) {
+        resourceUrl = getBundledPluginAssetUrl(`assets/roxy-chibi-sprites/${cleanName}`);
+      }
+    } else if (!fs || !path || !vaultBase || existsInVault) {
+      resourceUrl = adapter.getResourcePath(cleanRel);
+    }
+    if (!resourceUrl) return "";
     const bust = coord && coord.assetCacheBust;
     if (resourceUrl && bust) {
       resourceUrl += (resourceUrl.includes("?") ? "&" : "?") + `v=${bust}`;
@@ -955,7 +951,7 @@ function ensureRoxyChibiSpritesCached(plugin, priorityFile) {
 
   coord._chibiAutoCachePromise = (async () => {
     const { requestUrl } = require("obsidian");
-    const REPO_SLUG = "Curelove/bangumi-manager";
+    const REPO_SLUG = "Curelove/Roxymi";
     let fetchedAny = false;
 
     for (const fileName of uniqueFiles) {
@@ -1001,7 +997,7 @@ function ensureRoxyChibiSpritesCached(plugin, priorityFile) {
       coord.resolvedChibiUrls = {};
       preloadAllRoxyPortraits(plugin, coord);
       if (typeof document !== "undefined") {
-        document.querySelectorAll(".curator-roxy-widget, .atelier-roxy3d-widget").forEach((w) => {
+        document.querySelectorAll(".curator-roxy-widget").forEach((w) => {
           if (typeof w._refreshRoxyStageMode === "function") {
             w._refreshRoxyStageMode();
           }
@@ -1020,7 +1016,7 @@ function ensureRoxyChibiSpritesCached(plugin, priorityFile) {
 
 function getRoxyChibiCdnFallbackUrl(fileName) {
   const cleanName = String(fileName || "chibi_guide.png").replace(/^\//, "");
-  return `https://cdn.jsdelivr.net/gh/Curelove/bangumi-manager@main/assets/roxy-chibi-sprites/${encodeURIComponent(cleanName)}`;
+  return `https://cdn.jsdelivr.net/gh/Curelove/Roxymi@main/assets/roxy-chibi-sprites/${encodeURIComponent(cleanName)}`;
 }
 
 /**
@@ -2613,7 +2609,9 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
   unplushieBtn.dataset.roxyAction = "summon-from-plushie";
   unplushieBtn.title = `解除米格路德替身玩偶术，把躲起来喝甜茶的${mascotName}真身唤回页面`;
 
+  const isNarrowExpanded = () => !isMobile && widget.dataset.roxyNarrowUserExpanded === "1";
   const getDockModeBtnLabel = () => {
+    if (isNarrowExpanded()) return "收起 " + mascotName;
     if (!isMobile && widget.classList.contains("is-narrow-pane-collapsed")) {
       return `✦ ${mascotName}`;
     }
@@ -2626,6 +2624,7 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
     return plugin.settings.roxyDockExpandOnClickOnly ? "固定底栏" : "点立绘展栏";
   };
   const getDockModeBtnTitle = () => {
+    if (isNarrowExpanded()) return "收拢回窄栏右下角名牌";
     if (!isMobile && widget.classList.contains("is-narrow-pane-collapsed")) {
       return `当前处于窄栏自动收折态 · 点击临时展开${mascotName}对话气泡`;
     }
@@ -2646,6 +2645,13 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
   });
   nameTagBtn.title = getDockModeBtnTitle();
   widget._onNarrowPaneCollapseChange = () => {
+    // 窄栏临时展开不改动桌面偏好；恢复宽栏后名牌与持久设置重新对齐。
+    if (widget.dataset.roxyTempExpansion === "1" && !isNarrowExpanded()) {
+      delete widget.dataset.roxyTempExpansion;
+      widget.classList.toggle("is-minimized", isCurrentlyMinimized());
+      widget.classList.toggle("is-expanded", !isCurrentlyMinimized());
+      if (isCurrentlyMinimized()) hideBubble();
+    }
     nameTagBtn.textContent = getDockModeBtnLabel();
     nameTagBtn.title = getDockModeBtnTitle();
   };
@@ -2865,14 +2871,14 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
       const isNarrowCollapsedNow =
         widget.classList.contains("is-narrow-pane-collapsed") || (!isMobile && effPaneWidth > 0 && effPaneWidth <= 480 && widget.dataset.roxyNarrowUserExpanded !== "1");
       const isTightPane2D = effPaneWidth > 0 && effPaneWidth <= 540;
-      const allowAutoBubbleOnTightPane =
+      const explicitlyRequested =
         Boolean(record.userInitiated) ||
         String(record.type || "").startsWith("poke") ||
         record.type === "roxy:hd_pack_installed";
-      if ((isNarrowCollapsedNow || isTightPane2D) && !allowAutoBubbleOnTightPane) {
+      if ((isNarrowCollapsedNow || isTightPane2D || widget.classList.contains("is-minimized")) && !explicitlyRequested) {
         hideBubble();
       } else {
-        bubble.classList.toggle("is-narrow-user-open", Boolean(allowAutoBubbleOnTightPane));
+        bubble.classList.toggle("is-narrow-user-open", Boolean(explicitlyRequested));
         bubble.classList.remove("is-hidden");
         bubble.classList.add("is-visible");
         triggerBubblePop();
@@ -2977,7 +2983,7 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
     coord.plushieState2D = null;
     coord.plushiePokeCount2D = 0;
     coord.pokeStreak = 0;
-    if (plugin.settings.roxy2DMinimized) {
+    if (!isMobile && !isNarrowExpanded() && plugin.settings.roxy2DMinimized) {
       plugin.settings.roxy2DMinimized = false;
       plugin.saveSettings().catch(() => {});
     }
@@ -3013,7 +3019,7 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
       summonRoxyBack2D(e);
       return;
     }
-    if (plugin.settings.roxy2DMinimized) {
+    if (!isMobile && !isNarrowExpanded() && plugin.settings.roxy2DMinimized) {
       plugin.settings.roxy2DMinimized = false;
       plugin.saveSettings().catch(() => {});
       widget.classList.remove("is-minimized");
@@ -3413,7 +3419,7 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
       return;
     }
 
-    if (plugin.settings.roxy2DMinimized) {
+    if (!isMobile && !isNarrowExpanded() && plugin.settings.roxy2DMinimized) {
       plugin.settings.roxy2DMinimized = false;
       plugin.saveSettings().catch(() => {});
       widget.classList.remove("is-minimized");
@@ -3644,8 +3650,13 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
   nameTagBtn.onclick = async (e) => {
     e.preventDefault();
     e.stopPropagation();
+    if (isNarrowExpanded()) {
+      minBtn.click();
+      return;
+    }
     if (!isMobile && widget.classList.contains("is-narrow-pane-collapsed")) {
       widget.dataset.roxyNarrowUserExpanded = "1";
+      widget.dataset.roxyTempExpansion = "1";
       widget.classList.remove("is-narrow-pane-collapsed", "is-minimized");
       widget.classList.add("is-expanded");
       bubble.classList.add("is-narrow-user-open");
@@ -3653,6 +3664,7 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
       nameTagBtn.title = getDockModeBtnTitle();
       minBtn.textContent = "最小化";
       minBtn.title = "收拢回窄栏右下角名牌";
+      revealDockTemporarily2D();
       if (typeof widget._syncRoxyBoundsNow === "function") widget._syncRoxyBoundsNow();
       restoreToPrimary();
       return;
@@ -3664,6 +3676,8 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
       nameTagBtn.textContent = getDockModeBtnLabel();
       nameTagBtn.title = getDockModeBtnTitle();
       minBtn.textContent = "最小化";
+      minBtn.title = "最小化为右下角轻量名牌";
+      revealDockTemporarily2D();
       restoreToPrimary();
       return;
     }
@@ -4036,7 +4050,7 @@ function getRoxy2DMascotStyles() {
     "body.is-mobile .curator-desk-root,body.is-mobile .curator-desk-root[data-active-mode=\"desk\"]{padding-bottom:calc(118px + env(safe-area-inset-bottom, 0px)) !important;}",
     ".curator-roxy-widget.is-mobile-roxy:not(.is-pinball-rampage){right:10px !important;bottom:calc(88px + env(safe-area-inset-bottom, 0px)) !important;transform:none !important;max-width:calc(100vw - 20px) !important;z-index:45;}",
     ".curator-roxy-widget.is-mobile-roxy.is-minimized .curator-roxy-dock-bar{padding:5px 11px !important;border-radius:999px !important;box-shadow:0 6px 18px rgba(28,20,12,0.16) !important;opacity:0.94;}",
-    ".curator-roxy-widget.is-mobile-roxy.is-minimized .curator-roxy-ctrl-group{display:none !important;}",
+    ".curator-roxy-widget.is-minimized .curator-roxy-ctrl-group{display:none !important;}",
     ".curator-roxy-widget.is-mobile-roxy.is-expanded .curator-roxy-stage{width:96px !important;height:132px !important;}",
     ".curator-roxy-widget.is-mobile-roxy.is-expanded.is-pixel-fallback-mode .curator-roxy-stage{width:96px !important;height:108px !important;}",
     ".curator-roxy-widget.is-mobile-roxy.is-expanded .curator-roxy-hd-host,.curator-roxy-widget.is-mobile-roxy.is-expanded .curator-roxy-portrait{width:96px !important;height:132px !important;}",
@@ -4098,7 +4112,6 @@ function getRoxy2DMascotStyles() {
     ".roxy-mouth-bandage::before{left:22%;}",
     ".roxy-mouth-bandage::after{right:22%;}",
     ".roxy-mouth-bandage-cross{display:block;font-size:6.5px;font-weight:900;line-height:1;color:#d2695a;opacity:0.88;transform:scale(0.88);user-select:none;}",
-    ".roxy-mouth-bandage.is-3d .roxy-mouth-bandage-cross{font-size:5px;transform:scale(0.78);}",
     ".roxy-mouth-bandage.is-visible{display:inline-flex;}",
     ".roxy-mouth-bandage.is-sticking{animation:roxy-bandage-stick 0.42s cubic-bezier(0.22,1,0.36,1) 1 forwards;}",
     ".roxy-mouth-bandage.is-dropping{animation:roxy-bandage-peel-drop 0.38s cubic-bezier(0.22,1,0.36,1) 1 forwards;}",
@@ -4148,1607 +4161,6 @@ function getRoxy2DMascotStyles() {
   ].join("\n");
 }
 
-/**
- * 构建三维原画档案室当前最重要的「首要导览提示」（Card 0）
- */
-function buildPrimary3DRecord(plugin, space) {
-  const items = (space && space.items) || [];
-  if (space && (space.spaceState === "detail" || space.spaceState === "entering-detail") && space.detailFolio?.item) {
-    const it = space.detailFolio.item;
-    if (space.noteSheetState === "open" || space.noteSheetState === "extracting") {
-      return {
-        type: "primary3d:note_sheet",
-        state: "explain",
-        badgeText: "✦ 洛琪希 · 首要事项",
-        isPrimary: true,
-        priority: PRIORITY.NORMAL,
-        message: `目前正在为您展阅《${it.name}》的随附笔记纸页。核对完手记后，点击纸页外空白处或按 ESC 就能将纸页收回封套袋中哦。`
-      };
-    }
-    return {
-      type: "primary3d:detail",
-      state: "explain",
-      badgeText: "✦ 洛琪希 · 首要事项",
-      isPrimary: true,
-      priority: PRIORITY.NORMAL,
-      message: `目前正为您抽起《${it.name}》的原画封套。您可以在右侧调整评分与话数，再次点击左侧封套本体还能抽出随附笔记纸页哦。`
-    };
-  }
-
-  if (space && space.lensMode === "highscore") {
-    return {
-      type: "primary3d:highscore",
-      state: "success",
-      badgeText: "✦ 洛琪希 · 首要事项",
-      isPrimary: true,
-      priority: PRIORITY.NORMAL,
-      message: `目前处于「高分精选」四柱策展厅，为您甄选了口碑最出众的馆藏原画。单击任意封套即可将它抽起检阅详情哦。`
-    };
-  }
-
-  const laneIdx = (space && space.focusLane) || 0;
-  const laneName = (space && space.laneNames && space.laneNames[laneIdx]) || "当前轨道";
-  const laneList = (space && space.lanes && space.lanes[laneIdx]) || [];
-
-  return {
-    type: "primary3d:array",
-    state: "explain",
-    badgeText: "✦ 洛琪希 · 首要事项",
-    isPrimary: true,
-    priority: PRIORITY.NORMAL,
-    message: `欢迎来到 3D 原画展厅。当前聚焦于「${laneName}」（共 ${laneList.length} 部），全馆 ${items.length} 部原画封套已按真实状态就位，单击任意封套即可抽阅详情哦。`
-  };
-}
-
-/**
- * 在 3D 原画展厅顶栏同步「✦ 记录员」恢复与开关按钮（零侵入修改）
- */
-function sync3DTopbarRoxyButton(plugin, space) {
-  if (!space || !space.root) return;
-  const coord = ensureRoxyCoordinator(plugin);
-
-  // 统一 3D 原画展厅左上角主标识文案（移动端保持简洁，避免挤压虚拟横屏顶栏）
-  const brandEl = space.root.querySelector(".atelier-mark");
-  if (brandEl && brandEl.childNodes[0] && brandEl.childNodes[0].nodeType === 3) {
-    brandEl.childNodes[0].nodeValue = isMobileEnv() ? "3D 原画展厅" : "3D 原画展厅 · ATELIER CEL";
-  }
-
-  const actionsEl = space.root.querySelector(".atelier-actions");
-  if (!actionsEl) return;
-
-  let btn = actionsEl.querySelector(".atelier-roxy3d-topbar-btn");
-  if (!btn) {
-    btn = document.createElement("button");
-    btn.className = "atelier-btn atelier-roxy3d-topbar-btn";
-    btn.dataset.action = "toggle-roxy-3d";
-    if (space.exitButton && space.exitButton.parentElement === actionsEl) {
-      actionsEl.insertBefore(btn, space.exitButton);
-    } else {
-      actionsEl.appendChild(btn);
-    }
-  }
-
-  const isEnabled = plugin.settings.enableRoxy3DMascot !== false;
-  const isSessionHidden = Boolean(coord && coord.sessionHidden3D);
-  const isRunaway3D = Boolean(coord && coord.runaway3D);
-
-  btn.classList.remove("is-roxy3d-off", "is-roxy3d-summon");
-  if (!isEnabled) {
-    btn.textContent = "✦ 开启记录员";
-    btn.title = "重新启用 3D 原画展厅像素洛琪希记录员";
-    btn.classList.add("is-roxy3d-off");
-  } else if (isSessionHidden) {
-    btn.textContent = "✦ 唤出记录员";
-    btn.title = "恢复显示本次会话隐藏的像素洛琪希记录员";
-    btn.classList.add("is-roxy3d-off");
-  } else if (isRunaway3D) {
-    btn.textContent = "✦ 召唤洛琪希";
-    btn.title = "像素洛琪希被连戳 100 下弹飞躲起来了，点击将她召唤回原画台角";
-    btn.classList.add("is-roxy3d-off", "is-roxy3d-summon");
-  } else {
-    btn.textContent = "✦ 记录员";
-    btn.title = "点击还原洛琪希的首要展厅导览提示（左上角桌角手办框支持点击轮播咨讯、最小化、隐藏或关闭）";
-  }
-
-  btn.onclick = async (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (!plugin.settings.enableRoxy3DMascot) {
-      plugin.settings.enableRoxy3DMascot = true;
-      plugin.settings.roxy3DMinimized = false;
-      if (coord) {
-        coord.sessionHidden3D = false;
-        coord.runaway3D = false;
-        coord.isPinballFlying3D = false;
-        coord.pokeStreak3D = 0;
-        coord.deckIndex3D = 0;
-      }
-      await plugin.saveSettings();
-      mountRoxy3DMascot(plugin, space);
-      emitRoxyEvent(plugin, {
-        type: "roxy3d:reenabled",
-        state: "success",
-        badgeText: "✦ 洛琪希 · 归档就位",
-        stepHint: "就位",
-        priority: PRIORITY.HIGH,
-        force: true,
-        userInitiated: true,
-        autoHideMs: 5500,
-        message: "让您久等了，3D 原画展厅记录员洛琪希已经回到原画分镜台边待命，随时为您登记抽阅动态哦。"
-      });
-    } else if (coord && coord.runaway3D) {
-      const existing = space.ui && space.ui.querySelector(".atelier-roxy3d-widget");
-      if (existing && typeof existing._summonRoxyBack3D === "function") {
-        existing._summonRoxyBack3D(e);
-      } else {
-        coord.runaway3D = false;
-        coord.isPinballFlying3D = false;
-        coord.pokeStreak3D = 0;
-        plugin.settings.roxy3DMinimized = false;
-        await plugin.saveSettings();
-        mountRoxy3DMascot(plugin, space);
-        emitRoxyEvent(
-          plugin,
-          Object.assign({}, buildRoxyRunawayComplaintRecord(coord), { userInitiated: true })
-        );
-      }
-    } else if (coord && coord.sessionHidden3D) {
-      coord.sessionHidden3D = false;
-      coord.pokeStreak3D = 0;
-      coord.deckIndex3D = 0;
-      plugin.settings.roxy3DMinimized = false;
-      await plugin.saveSettings();
-      mountRoxy3DMascot(plugin, space);
-      const primary = buildPrimary3DRecord(plugin, space);
-      emitRoxyEvent(
-        plugin,
-        Object.assign({}, primary, { force: true, userInitiated: true, stepHint: "首要", autoHideMs: 6500 })
-      );
-    } else {
-      const existing = space.ui && space.ui.querySelector(".atelier-roxy3d-widget");
-      if (!existing) {
-        mountRoxy3DMascot(plugin, space);
-      }
-      if (coord) {
-        coord.pokeStreak3D = 0;
-        coord.deckIndex3D = 0;
-      }
-      const primary = buildPrimary3DRecord(plugin, space);
-      emitRoxyEvent(
-        plugin,
-        Object.assign({}, primary, { force: true, userInitiated: true, stepHint: "首要", autoHideMs: 6500 })
-      );
-    }
-  };
-}
-
-/**
- * 三维原画档案室 · 特定动画彩蛋台词生成器（无职转生系列 / Re:0 / 素晴 / 芙莉莲 / 迷宫饭 / 异世界同侪作品）
- * 当用户抽出匹配作品的封套时，不再使用死板的系统播报，而是触发符合洛琪希人设且每次轮换变化的专属彩蛋台词
- */
-function buildRoxy3DAnimePullEasterEgg(item, coord) {
-  if (!item || !item.name) return null;
-  const title = String(item.name || "").trim();
-  const rawBlob = [
-    title,
-    item.originalName || "",
-    item.seriesName || "",
-    Array.isArray(item.tags) ? item.tags.join(" ") : String(item.tags || ""),
-    item.studio || "",
-    item.summary || ""
-  ]
-    .join(" ")
-    .toLowerCase();
-
-  const pickRotatingLine = (bucketKey, pool) => {
-    if (!Array.isArray(pool) || pool.length === 0) return null;
-    if (!coord) return pool[0];
-    if (!coord._isekaiEasterEggCursor) {
-      coord._isekaiEasterEggCursor = {};
-    }
-    const cur = coord._isekaiEasterEggCursor[bucketKey] || 0;
-    coord._isekaiEasterEggCursor[bucketKey] = (cur + 1) % pool.length;
-    return pool[cur % pool.length];
-  };
-
-  // 1. 《无职转生》本家与衍生系列
-  if (/无职转生|無職転生|mushoku\s*tensei|到了异世界就拿出真本事|鲁迪乌斯|洛琪希·米格路德/.test(rawBlob)) {
-    const mushokuPool = [
-      {
-        state: "surprised",
-        badgeText: "✦ 洛琪希 · 本家记忆共鸣",
-        stepHint: "专属彩蛋",
-        message: `哇……！您抽出了《${title}》的原画封套！看到布耶纳村的麦田和那顶熟悉的巫师帽，总觉得有些害羞呢……当年教鲁迪水圣级魔术『积乱云』的时候，可没想过会被收录进这么隆重的档案室里呀。`
-      },
-      {
-        state: "warn",
-        badgeText: "✦ 洛琪希 · 师父的威严",
-        stepHint: "专属彩蛋",
-        message: `咳咳，这卷是《${title}》呢！先跟您声明一下，封套夹层里只允许存放正经的原画分镜和观片手记，鲁迪偷偷供奉的那件“圣遗物”我是绝对不会允许登记入库的！`
-      },
-      {
-        state: "success",
-        badgeText: "✦ 洛琪希 · 迷宫与魔术",
-        stepHint: "专属彩蛋",
-        message: `是《${title}》呀……每次翻到转移迷宫与魔大陆旅途的篇章，我都会想起篝火旁的魔术咏唱声。无论是第几季、哪一段旅途，只要您想重温，我随时陪您一页页细看哦。`
-      },
-      {
-        state: "explain",
-        badgeText: "✦ 洛琪希 · 米格路德手记",
-        stepHint: "专属彩蛋",
-        message: `《${title}》的原画封套已经为您捧过来啦！说起来，无论未来还会有多少续篇和外传，身为鲁迪的魔术师父，我都会把这些回忆整理得整整齐齐的。`
-      }
-    ];
-    return pickRotatingLine("mushoku", mushokuPool);
-  }
-
-  // 2. 《Re:从零开始的异世界生活》系列
-  if (/re\s*[:：]?\s*从零开始|re\s*[:：]?\s*zero|从零开始的异世界生活|爱蜜莉雅|雷姆|菜月昴/.test(rawBlob)) {
-    const rezeroPool = [
-      {
-        state: "surprised",
-        badgeText: "✦ 洛琪希 · 异界魔术考据",
-        stepHint: "异界彩蛋",
-        message: `是《${title}》呢！那位菜月昴先生明明没有强大的魔力天赋，却总能在绝境中找出唯一的破局之路……连我这个魔术教师看了都忍不住为他捏一把汗呀。`
-      },
-      {
-        state: "explain",
-        badgeText: "✦ 洛琪希 · 精灵术式笔记",
-        stepHint: "异界彩蛋",
-        message: `为您抽出了《${title}》！爱蜜莉雅小姐与帕克的冰系精灵术式非常纯粹，和我们六面世界的水系魔术比起来，又是另一种美丽的法则呢。`
-      },
-      {
-        state: "warn",
-        badgeText: "✦ 洛琪希 · 轮回案卷",
-        stepHint: "异界彩蛋",
-        message: `这卷《${title}》的剧情转折总是格外扣人心弦……如果您看累了，随时来桌角喝杯热茶缓一缓，不用一个人硬扛那些沉重的章节哦。`
-      }
-    ];
-    return pickRotatingLine("rezero", rezeroPool);
-  }
-
-  // 3. 《为美好的世界献上祝福！（素晴 / KonoSuba）》系列
-  if (/为美好的世界献上祝福|素晴|konosuba|この素晴らしい世界に祝福を|阿库娅|惠惠|佐藤和真|爆裂魔法/.test(rawBlob)) {
-    const konosubaPool = [
-      {
-        state: "warn",
-        badgeText: "✦ 洛琪希 · 同行魔术师吐槽",
-        stepHint: "异界彩蛋",
-        message: `诶？！是《${title}》！那位叫惠惠的红魔族少女，明明魔力庞大却坚持每天只放一发爆裂魔法就倒下……要是她在我的迷宫探索小队里，我一定会严厉督促她改修实用水系魔术的！`
-      },
-      {
-        state: "surprised",
-        badgeText: "✦ 洛琪希 · 水之女神考据",
-        stepHint: "异界彩蛋",
-        message: `《${title}》抽出来啦！虽说我专精的是水王级魔术，但那位阿库娅小姐把高阶水系神圣术全都用来表演花式宴会才艺，某种意义上也是天才呢……噗呼。`
-      },
-      {
-        state: "success",
-        badgeText: "✦ 洛琪希 · 欢笑冒险谭",
-        stepHint: "异界彩蛋",
-        message: `翻开《${title}》的时候，整个档案室的气氛都会变得轻松起来呢。和真先生他们吵吵闹闹的日常，无论重看多少遍都很解压呀。`
-      }
-    ];
-    return pickRotatingLine("konosuba", konosubaPool);
-  }
-
-  // 4. 《葬送的芙莉莲》与《迷宫饭》等奇幻/魔术/迷宫同好作品
-  if (/葬送的芙莉莲|芙莉莲|frieren|迷宫饭|ダンジョン飯|delicious\s*in\s*dungeon/.test(rawBlob)) {
-    const magicFantasyPool = [
-      {
-        state: "success",
-        badgeText: "✦ 洛琪希 · 魔导与迷宫共鸣",
-        stepHint: "同好彩蛋",
-        message: `哇，是《${title}》！无论是漫长旅途中收集民间小魔法，还是在迷宫深处认真研究魔物生态，都让我超级有共鸣呢——这一定是一部值得反复细品的杰作！`
-      },
-      {
-        state: "explain",
-        badgeText: "✦ 洛琪希 · 冒险者手记",
-        stepHint: "同好彩蛋",
-        message: `为您取出了《${title}》的原画封套！当初我独自在魔大陆闯荡迷宫时，要是也能有这么详尽的魔物图鉴或悠闲的魔法笔记该多好呀。`
-      }
-    ];
-    return pickRotatingLine("magic_fantasy", magicFantasyPool);
-  }
-
-  // 5. 其他异世界系列（转生史莱姆 / Overlord / 盾勇 / 异世界舅舅 / 幼女战记 / 游戏人生 / 灰与幻想 / 通用异世界作品）
-  if (
-    /异世界|異世界|isekai|转生变成史莱姆|転生したらスライム|利姆露|overlord|不死者之王|骨王|盾之勇者|异世界舅舅|幼女战记|灰与幻想|格林姆迦尔|记录的地平线|游戏人生|no\s*game\s*no\s*life|平凡职业|暗影大人|想要成为影之实力者|无神世界|转生贵族|转生王女/.test(
-      rawBlob
-    )
-  ) {
-    const generalIsekaiPool = [
-      {
-        state: "surprised",
-        badgeText: "✦ 洛琪希 · 异界星轨共鸣",
-        stepHint: "异界彩蛋",
-        message: `呀，是异世界题材的《${title}》呢！每次看到不同世界里的魔素法则、冒险者公会与旅途奇遇，我都会好奇如果拉诺亚魔法大学也开设异界比较学，这本一定会是必读教材吧。`
-      },
-      {
-        state: "success",
-        badgeText: "✦ 洛琪希 · 异界冒险录",
-        stepHint: "异界彩蛋",
-        message: `《${title}》的原画封套已经为您抽起！作为同样在异界大陆跋涉多年的魔术师，我对这种跨越世界的冒险故事最没有抵抗力了，快来看看您的观片记录吧～`
-      },
-      {
-        state: "explain",
-        badgeText: "✦ 洛琪希 · 旅人批注",
-        stepHint: "异界彩蛋",
-        message: `这卷《${title}》描绘的异界风土真是别具一格呢。无论后续还会播出多少季新篇章，我都会在档案室里帮您把每一段异界见闻妥善珍藏好的！`
-      }
-    ];
-    return pickRotatingLine("isekai_general", generalIsekaiPool);
-  }
-
-  return null;
-}
-
-/**
- * 以非侵入式实例方法包装的方式监听 Dashboard3DSpace 真实事件（不改动 src/dashboard-3d-view.js 任何一行代码）
- */
-function hook3DSpaceEvents(plugin, space) {
-  if (!space || space._roxy3DHooked) return;
-  space._roxy3DHooked = true;
-
-  const coord = ensureRoxyCoordinator(plugin);
-
-  // 1. 监听序幕完成（finishBoot）：当进入 array 态时发送首次档案室首要导览
-  const origFinishBoot = space.finishBoot?.bind(space);
-  if (origFinishBoot) {
-    space.finishBoot = function (...args) {
-      const wasDone = this.bootDone;
-      const res = origFinishBoot(...args);
-      if (!wasDone && this.bootDone) {
-        const primary = buildPrimary3DRecord(plugin, this);
-        emitRoxyEvent(
-          plugin,
-          Object.assign({}, primary, {
-            force: true,
-            dedupeKey: "3d:boot_ready",
-            stepHint: "首要",
-            autoHideMs: 6500
-          })
-        );
-      }
-      return res;
-    };
-  }
-
-  // 2. 监听档案抽出（enterDetail）与详情态内直接切卡（createDetailFolio）
-  const origCreateDetailFolio = space.createDetailFolio?.bind(space);
-  if (origCreateDetailFolio) {
-    space.createDetailFolio = function (item, sourceCard) {
-      const wasInDetail = this.spaceState === "detail" || this.spaceState === "entering-detail";
-      const prevName = this.detailFolio?.item?.name || "";
-      const res = origCreateDetailFolio(item, sourceCard);
-      if (wasInDetail && item && item.name && item.name !== prevName) {
-        const easterEgg = buildRoxy3DAnimePullEasterEgg(item, coord);
-        if (easterEgg) {
-          emitRoxyEvent(plugin, {
-            type: "3d:switch_detail_easter_egg",
-            state: easterEgg.state || "surprised",
-            badgeText: easterEgg.badgeText || "✦ 洛琪希 · 专属彩蛋",
-            stepHint: easterEgg.stepHint || "彩蛋",
-            priority: PRIORITY.HIGH,
-            force: true,
-            autoHideMs: 7800,
-            message: easterEgg.message
-          });
-        } else {
-          emitRoxyEvent(plugin, {
-            type: "3d:switch_detail",
-            state: "explain",
-            badgeText: "✦ 洛琪希 · 切换案卷",
-            stepHint: "抽阅",
-            priority: PRIORITY.NORMAL,
-            force: true,
-            autoHideMs: 5200,
-            message: `已为您将《${prevName}》归位，并换抽《${item.name}》的原画封套。`
-          });
-        }
-      }
-      return res;
-    };
-  }
-
-  const origEnterDetail = space.enterDetail?.bind(space);
-  if (origEnterDetail) {
-    space.enterDetail = function (...args) {
-      const wasInDetail = this.spaceState === "detail" || this.spaceState === "entering-detail";
-      const res = origEnterDetail(...args);
-      if (!wasInDetail && (this.spaceState === "entering-detail" || this.spaceState === "detail") && this.detailFolio?.item) {
-        const it = this.detailFolio.item;
-        const easterEgg = buildRoxy3DAnimePullEasterEgg(it, coord);
-        if (easterEgg) {
-          emitRoxyEvent(plugin, {
-            type: "3d:enter_detail_easter_egg",
-            state: easterEgg.state || "surprised",
-            badgeText: easterEgg.badgeText || "✦ 洛琪希 · 专属彩蛋",
-            stepHint: easterEgg.stepHint || "彩蛋",
-            priority: PRIORITY.HIGH,
-            force: true,
-            autoHideMs: 7800,
-            message: easterEgg.message
-          });
-        } else {
-          const pScore = Number(it.personalScore);
-          const bScore = Number(it.bangumiScore ?? it.preciseScore);
-          const bestScore = Number.isFinite(pScore) && pScore > 0 ? pScore : Number.isFinite(bScore) && bScore > 0 ? bScore : 0;
-          const isHigh = bestScore >= 8.0;
-          emitRoxyEvent(plugin, {
-            type: "3d:enter_detail",
-            state: isHigh ? "success" : "explain",
-            badgeText: isHigh ? "✦ 洛琪希 · 佳作拆阅" : "✦ 洛琪希 · 原画拆阅",
-            stepHint: "拆阅",
-            priority: PRIORITY.NORMAL,
-            force: true,
-            autoHideMs: 5500,
-            message: isHigh
-              ? `已为您从轨道抽起《${it.name}》（评分 ${bestScore.toFixed(1)}）的原画封套。再次点击左侧封套本体还能抽出随附笔记纸页哦。`
-              : `已为您从轨道抽起《${it.name}》的原画封套。右侧可核对进度与趋势，再次点击左侧封套还能抽出随附笔记纸页哦。`
-          });
-        }
-      }
-      return res;
-    };
-  }
-
-  // 3. 监听档案归位（leaveDetail）
-  const origLeaveDetail = space.leaveDetail?.bind(space);
-  if (origLeaveDetail) {
-    space.leaveDetail = function (...args) {
-      const wasInDetail = this.spaceState === "detail" || this.spaceState === "entering-detail";
-      const leavingItem = this.detailFolio?.item || this.selectedItem;
-      const res = origLeaveDetail(...args);
-      if (wasInDetail && this.spaceState === "leaving-detail") {
-        emitRoxyEvent(plugin, {
-          type: "3d:leave_detail",
-          state: "explain",
-          badgeText: "✦ 洛琪希 · 归档入槽",
-          stepHint: "归位",
-          priority: PRIORITY.NORMAL,
-          force: true,
-          autoHideMs: 4200,
-          message: `正在将《${leavingItem?.name || "当前档案"}》的原画封套回正如初，平稳归入原轨道槽位。`
-        });
-      }
-      return res;
-    };
-  }
-
-  // 4. 监听高分精选切换（toggleLensMode）
-  const origToggleLens = space.toggleLensMode?.bind(space);
-  if (origToggleLens) {
-    space.toggleLensMode = function (...args) {
-      const wasTransitioning = Boolean(this.lensTransition);
-      const res = origToggleLens(...args);
-      if (wasTransitioning) return res;
-      const targetMode = this.lensTransition?.targetMode || this.lensMode;
-      const isHigh = targetMode === "highscore";
-      emitRoxyEvent(plugin, {
-        type: "3d:lens_switch",
-        state: isHigh ? "success" : "explain",
-        badgeText: isHigh ? "✦ 洛琪希 · 高分策展" : "✦ 洛琪希 · 状态轨道",
-        stepHint: isHigh ? "策展" : "状态",
-        priority: PRIORITY.NORMAL,
-        force: true,
-        autoHideMs: 5500,
-        message: isHigh
-          ? "已为您切换至「高分精选」四柱策展视角，这里陈列的都是馆藏中口碑出众的佳作呢。"
-          : "已切回「状态与收藏轨」视图，按观看状态与自定义轨道为您如实陈列馆藏。"
-      });
-      return res;
-    };
-  }
-
-  // 5. 监听随附笔记纸页抽出与收回（openNoteSheet / onClickActiveFolio / closeNoteSheet）
-  const origOpenNoteSheet = space.openNoteSheet?.bind(space);
-  if (origOpenNoteSheet) {
-    space.openNoteSheet = function (...args) {
-      const prev = this.noteSheetState;
-      const res = origOpenNoteSheet(...args);
-      const it = this.detailFolio?.item || this.selectedItem;
-      if (prev !== "extracting" && prev !== "open" && (this.noteSheetState === "extracting" || this.noteSheetState === "open")) {
-        emitRoxyEvent(plugin, {
-          type: "3d:note_sheet_open",
-          state: "surprised",
-          badgeText: "✦ 洛琪希 · 手记纸页",
-          stepHint: "纸页",
-          priority: PRIORITY.NORMAL,
-          force: true,
-          autoHideMs: 5500,
-          message: `已从封套夹层中为您抽出《${it?.name || "当前作品"}》的随附笔记纸页，可以在此浏览作品摘要与个人观后手记。`
-        });
-      } else if (prev !== "pending" && this.noteSheetState === "pending") {
-        emitRoxyEvent(plugin, {
-          type: "3d:note_sheet_pending",
-          state: "explain",
-          badgeText: "✦ 洛琪希 · 预约抽纸",
-          stepHint: "预约",
-          priority: PRIORITY.NORMAL,
-          force: true,
-          autoHideMs: 4500,
-          message: "已经记下您的抽纸指令啦，等封套升起到位后我就会立刻为您展开随附笔记纸页。"
-        });
-      }
-      return res;
-    };
-  }
-
-  const origClickActiveFolio = space.onClickActiveFolio?.bind(space);
-  if (origClickActiveFolio) {
-    space.onClickActiveFolio = function (...args) {
-      const res = origClickActiveFolio(...args);
-      if (res === "queued-pending-notesheet") {
-        emitRoxyEvent(plugin, {
-          type: "3d:note_sheet_pending",
-          state: "explain",
-          badgeText: "✦ 洛琪希 · 预约抽纸",
-          stepHint: "预约",
-          priority: PRIORITY.NORMAL,
-          force: true,
-          autoHideMs: 4500,
-          message: "已经记下您的抽纸指令啦，等封套升起到位后我就会立刻为您展开随附笔记纸页。"
-        });
-      }
-      return res;
-    };
-  }
-
-  const origCloseNoteSheet = space.closeNoteSheet?.bind(space);
-  if (origCloseNoteSheet) {
-    space.closeNoteSheet = function (immediate = false, ...rest) {
-      const wasOpen = this.noteSheetState === "open" || this.noteSheetState === "extracting";
-      const it = this.detailFolio?.item || this.selectedItem;
-      const res = origCloseNoteSheet(immediate, ...rest);
-      if (!immediate && wasOpen) {
-        emitRoxyEvent(plugin, {
-          type: "3d:note_sheet_close",
-          state: "explain",
-          badgeText: "✦ 洛琪希 · 纸页收回",
-          stepHint: "收回",
-          priority: PRIORITY.LOW,
-          force: true,
-          autoHideMs: 4200,
-          message: `已将《${it?.name || "当前档案"}》的随附笔记纸页平整收回封套袋中。`
-        });
-      }
-      return res;
-    };
-  }
-
-  // 6. 监听轨道移动与空轨道检测（move）
-  const origMove = space.move?.bind(space);
-  if (origMove) {
-    space.move = function (laneDelta, rowDelta) {
-      const prevLane = this.focusLane;
-      const res = origMove(laneDelta, rowDelta);
-      if (laneDelta && this.focusLane !== prevLane) {
-        const laneList = (this.lanes && this.lanes[this.focusLane]) || [];
-        const laneName = (this.laneNames && this.laneNames[this.focusLane]) || `轨道 ${this.focusLane + 1}`;
-        if (laneList.length === 0) {
-          emitRoxyEvent(plugin, {
-            type: "3d:empty_lane",
-            state: "blocked",
-            badgeText: "✦ 洛琪希 · 空轨提示",
-            stepHint: "空轨",
-            priority: PRIORITY.NORMAL,
-            force: true,
-            autoHideMs: 5800,
-            message: `当前「${laneName}」还没有收录作品呢，所以我只在这里放了一枚空轨铭牌，绝不会拿其他状态的番剧来冒充的。`
-          });
-        }
-      }
-      return res;
-    };
-  }
-
-  // 7. 监听 3D 检索弹窗无结果（openSearch）
-  const origOpenSearch = space.openSearch?.bind(space);
-  if (origOpenSearch) {
-    space.openSearch = function (...args) {
-      const res = origOpenSearch(...args);
-      if (this.modal) {
-        const searchInput = this.modal.querySelector('input[type="search"]');
-        const resultsBox = this.modal.querySelector(".atelier-search-results");
-        if (searchInput && resultsBox) {
-          let searchTimer = null;
-          searchInput.addEventListener("input", () => {
-            if (searchTimer) clearTimeout(searchTimer);
-            const q = String(searchInput.value || "").trim();
-            if (q && resultsBox.children.length === 0) {
-              const emptyEl = document.createElement("div");
-              emptyEl.className = "atelier-empty";
-              emptyEl.textContent = `未找到匹配“${q}”的馆藏原画档案。`;
-              resultsBox.appendChild(emptyEl);
-              searchTimer = setTimeout(() => {
-                emitRoxyEvent(plugin, {
-                  type: "3d:search_empty",
-                  state: "surprised",
-                  badgeText: "✦ 洛琪希 · 检索无果",
-                  stepHint: "无结果",
-                  priority: PRIORITY.HIGH,
-                  force: true,
-                  autoHideMs: 5800,
-                  message: `在 3D 原画展厅里翻找了一遍，没有找到包含“${q}”的原画档案呢，要不要换个关键词试试？`
-                });
-              }, 240);
-            }
-          });
-        }
-      }
-      return res;
-    };
-  }
-
-  // 8. 监听 3D 空间设置保存（saveSettings）
-  const origSaveSettings = space.saveSettings?.bind(space);
-  if (origSaveSettings) {
-    space.saveSettings = async function (...args) {
-      const res = await origSaveSettings(...args);
-      emitRoxyEvent(plugin, {
-        type: "3d:settings_saved",
-        state: "success",
-        badgeText: "✦ 洛琪希 · 设置已存",
-        stepHint: "已保存",
-        priority: PRIORITY.NORMAL,
-        force: true,
-        autoHideMs: 4800,
-        message: "3D 原画展厅的偏好与轨道配置已经为您妥善保存好了。"
-      });
-      return res;
-    };
-  }
-
-  // 9. 监听销毁（destroy），确保零监听器与定时器泄漏
-  const origDestroy = space.destroy?.bind(space);
-  if (origDestroy) {
-    space.destroy = function (...args) {
-      if (this.ui) {
-        this.ui.querySelectorAll(".atelier-roxy3d-widget").forEach((w) => {
-          if (typeof w._cleanupRoxy3D === "function") {
-            w._cleanupRoxy3D();
-          }
-          w.remove();
-        });
-      }
-      if (coord) {
-        coord.listeners3D.clear();
-      }
-      return origDestroy(...args);
-    };
-  }
-}
-
-/**
- * 注入三维像素洛琪希手办框专属样式
- */
-function injectRoxy3DScopedStyles() {
-  if (typeof document === "undefined") return;
-  let styleEl = document.getElementById("bangumi-roxy-3d-style");
-  if (!styleEl) {
-    styleEl = document.createElement("style");
-    styleEl.id = "bangumi-roxy-3d-style";
-    document.head.appendChild(styleEl);
-  }
-  styleEl.textContent = getRoxy3DMascotStyles();
-}
-
-/**
- * 在三维“三维原画档案室”挂载像素洛琪希桌角手办框（默认使用精校 8 态 Q 版像素立绘，支持替身布偶与底栏按需生长切换）
- */
-function mountRoxy3DMascot(plugin, space) {
-  const coord = ensureRoxyCoordinator(plugin);
-  if (!coord || !space || !space.ui || !space.root) return null;
-
-  injectRoxy3DScopedStyles();
-  hook3DSpaceEvents(plugin, space);
-
-  space.ui.querySelectorAll(".atelier-roxy3d-widget").forEach((existing) => {
-    if (typeof existing._cleanupRoxy3D === "function") {
-      existing._cleanupRoxy3D();
-    }
-    existing.remove();
-  });
-
-  const isEnabled = plugin.settings.enableRoxy3DMascot !== false;
-  const isSessionHidden = Boolean(coord.sessionHidden3D);
-  const isMobile3D = isMobileEnv();
-  const isMinimized = isMobile3D
-    ? coord.mobile3DExpanded !== true
-    : Boolean(plugin.settings.roxy3DMinimized);
-  const isRunaway3D = Boolean(coord.runaway3D);
-  const isPlushie3D = Boolean(coord.plushieState3D);
-  const isDockAutoCollapse = Boolean(plugin.settings.roxyDockExpandOnClickOnly);
-  const isQuietMode3D = Boolean(plugin.settings.roxyQuietMode);
-  const mascotName = getMascotDisplayName(plugin);
-
-  sync3DTopbarRoxyButton(plugin, space);
-
-  if (!isEnabled || isSessionHidden) {
-    return null;
-  }
-
-  const widget = document.createElement("div");
-  widget.className = `atelier-roxy3d-widget ${
-    isRunaway3D ? "is-runaway" : isMinimized ? "is-minimized" : "is-expanded"
-  }${isMobile3D ? " is-mobile-roxy3d" : ""}${isPlushie3D ? " is-plushie-mode" : ""}${isDockAutoCollapse ? " is-dock-auto-collapse" : ""}${
-    isQuietMode3D ? " is-quiet-mode" : ""
-  }`;
-  widget.dataset.ui = "roxy-3d-mascot";
-  widget.dataset.roxyState = coord.plushieState3D || coord.currentState || "explain";
-  space.ui.appendChild(widget);
-
-  // 1. 上排：左侧桌角原画手办座架 + 右侧紧邻的横向原画编目签气泡
-  const mainRow = document.createElement("div");
-  mainRow.className = "atelier-roxy3d-main-row";
-  widget.appendChild(mainRow);
-
-  const figureFrame = document.createElement("div");
-  figureFrame.className = "atelier-roxy3d-figure-frame";
-  mainRow.appendChild(figureFrame);
-
-  // 四角黄铜铆钉装饰（呼应三维原画封套 Cel Folio 装帧语言）
-  ["tl", "tr", "bl", "br"].forEach((pos) => {
-    const pin = document.createElement("span");
-    pin.className = `atelier-roxy3d-pin is-${pos}`;
-    figureFrame.appendChild(pin);
-  });
-
-  const avatarHost = document.createElement("div");
-  avatarHost.className = "atelier-roxy3d-avatar-host";
-  figureFrame.appendChild(avatarHost);
-
-  const chibiImg3D = document.createElement("img");
-  chibiImg3D.className = "atelier-roxy3d-chibi-sprite";
-  chibiImg3D.draggable = false;
-  avatarHost.appendChild(chibiImg3D);
-
-  const offlineBadge3D = document.createElement("div");
-  offlineBadge3D.className = "curator-roxy-chibi-offline-badge";
-  offlineBadge3D.textContent = `✦ ${mascotName}`;
-  offlineBadge3D.style.display = "none";
-  avatarHost.appendChild(offlineBadge3D);
-
-  const bandage3DEl = document.createElement("div");
-  bandage3DEl.className = `roxy-mouth-bandage is-3d${isQuietMode3D ? " is-visible" : ""}`;
-  const bandage3DCross = document.createElement("span");
-  bandage3DCross.className = "roxy-mouth-bandage-cross";
-  bandage3DCross.textContent = "×";
-  bandage3DEl.appendChild(bandage3DCross);
-  avatarHost.appendChild(bandage3DEl);
-
-  const subPlaque = document.createElement("div");
-  subPlaque.className = "atelier-roxy3d-subplaque";
-  subPlaque.textContent = isPlushie3D ? "ROXY · PLUSH" : "ROXY · CHIBI";
-  figureFrame.appendChild(subPlaque);
-
-  const apply3DAvatarPose = (poseState) => {
-    const activePose = coord.plushieState3D || poseState || coord.currentState || "explain";
-    subPlaque.textContent = coord.plushieState3D ? "ROXY · PLUSH" : "ROXY · CHIBI";
-    applyMouthBandageGeometry(bandage3DEl, "chibi3d", activePose);
-
-    if (!coord.plushieState3D) {
-      const customUrl = resolveCustomPortraitOverride(plugin, activePose);
-      if (customUrl) {
-        chibiImg3D.style.display = "block";
-        offlineBadge3D.style.display = "none";
-        if (chibiImg3D.getAttribute("src") !== customUrl) {
-          chibiImg3D.src = customUrl;
-        }
-        return;
-      }
-    }
-
-    const chibiFile =
-      ROXY_CHIBI_SPRITE_FILES[activePose] || ROXY_CHIBI_SPRITE_FILES.explain;
-    const localUrl =
-      (coord.resolvedChibiUrls && coord.resolvedChibiUrls[chibiFile]) ||
-      resolveRoxyChibiAssetUrl(plugin, chibiFile);
-    const targetUrl = localUrl || getRoxyChibiCdnFallbackUrl(chibiFile);
-    chibiImg3D.dataset.chibiFile = chibiFile;
-    chibiImg3D.dataset.chibiFallbackStage = localUrl ? "local" : "cdn";
-    chibiImg3D.style.display = "block";
-    offlineBadge3D.style.display = "none";
-    if (chibiImg3D.getAttribute("src") !== targetUrl) {
-      chibiImg3D.src = targetUrl;
-    }
-    if (!localUrl) {
-      ensureRoxyChibiSpritesCached(plugin, chibiFile);
-    }
-  };
-
-  chibiImg3D.onerror = () => {
-    const chibiFile = chibiImg3D.dataset.chibiFile || ROXY_CHIBI_SPRITE_FILES.explain;
-    if (chibiImg3D.dataset.chibiFallbackStage === "local") {
-      if (!coord.missingChibiFiles) coord.missingChibiFiles = new Set();
-      coord.missingChibiFiles.add(chibiFile);
-      chibiImg3D.dataset.chibiFallbackStage = "cdn";
-      chibiImg3D.src = getRoxyChibiCdnFallbackUrl(chibiFile);
-      ensureRoxyChibiSpritesCached(plugin, chibiFile);
-      return;
-    }
-    chibiImg3D.style.display = "none";
-    offlineBadge3D.style.display = "inline-flex";
-  };
-
-  widget._refreshRoxyStageMode = () => {
-    apply3DAvatarPose(coord.plushieState3D || widget.dataset.roxyState || coord.currentState || "explain");
-  };
-
-  apply3DAvatarPose(coord.plushieState3D || coord.currentState || "explain");
-
-  const hitZone = document.createElement("div");
-  hitZone.className = "atelier-roxy3d-hit-zone";
-  hitZone.title = `点击${mascotName}轮播番剧咨讯（连续点击有软气抗议反应，右键或点「↺ 首要」还原首要导览）`;
-  figureFrame.appendChild(hitZone);
-
-  // 2. 下排：底部紧凑控制铭牌（支持按需点击展开底栏 + 百连击替身玩偶/弹飞召唤）
-  const dockBar = document.createElement("div");
-  dockBar.className = "atelier-roxy3d-dock";
-  widget.appendChild(dockBar);
-
-  const summonBtn3D = document.createElement("button");
-  summonBtn3D.className = "atelier-roxy3d-summon-btn";
-  summonBtn3D.dataset.roxy3dAction = "summon-runaway-3d";
-  summonBtn3D.textContent = `✦ ${mascotName}被戳飞逃跑了 · 点击召唤回来`;
-  summonBtn3D.title = `把被连戳 100 下弹飞出去的${mascotName}重新召唤回原画台角`;
-  dockBar.appendChild(summonBtn3D);
-
-  const unplushieBtn3D = document.createElement("button");
-  unplushieBtn3D.className = "atelier-roxy3d-unplushie-btn";
-  unplushieBtn3D.dataset.roxy3dAction = "summon-plushie-3d";
-  unplushieBtn3D.textContent = `✦ 解除玩偶 · 唤回${mascotName}`;
-  unplushieBtn3D.title = `解除米格路德替身玩偶术，把${mascotName}真身唤回原画台角`;
-  dockBar.appendChild(unplushieBtn3D);
-
-  const isCurrently3DMinimized = () =>
-    isMobile3D ? coord.mobile3DExpanded !== true : Boolean(plugin.settings.roxy3DMinimized);
-  const get3DDockModeLabel = () => {
-    if (isCurrently3DMinimized()) {
-      return isMobile3D ? `✦ ${mascotName}` : `✦ ${mascotName} [展开]`;
-    }
-    return plugin.settings.roxyDockExpandOnClickOnly ? "固定底栏" : "点立绘展栏";
-  };
-  const get3DDockModeTitle = () => {
-    if (isCurrently3DMinimized()) {
-      return `展开${mascotName}手办框`;
-    }
-    return plugin.settings.roxyDockExpandOnClickOnly
-      ? "当前：点击看板娘后才长出底部小横条 · 点击切换为常驻显示底栏"
-      : "当前：常驻显示底部小横条 · 点击切换为仅在点击看板娘后才长出底栏";
-  };
-
-  const nameBtn = document.createElement("button");
-  nameBtn.className = "atelier-roxy3d-name-btn";
-  nameBtn.dataset.roxy3dAction = "name-trigger";
-  nameBtn.textContent = get3DDockModeLabel();
-  nameBtn.title = get3DDockModeTitle();
-  dockBar.appendChild(nameBtn);
-
-  let dockRevealTimer3D = null;
-  let isDockHovered3D = false;
-  const scheduleDockAutoHide3D = (delayMs = 7000) => {
-    if (dockRevealTimer3D) clearTimeout(dockRevealTimer3D);
-    if (!plugin.settings.roxyDockExpandOnClickOnly || plugin.settings.roxy3DMinimized || coord.runaway3D) {
-      return;
-    }
-    dockRevealTimer3D = setTimeout(() => {
-      if (isDockHovered3D) {
-        scheduleDockAutoHide3D(3500);
-        return;
-      }
-      widget.classList.remove("is-dock-revealed");
-    }, delayMs);
-  };
-  const revealDockTemporarily3D = () => {
-    if (!plugin.settings.roxyDockExpandOnClickOnly) return;
-    widget.classList.add("is-dock-revealed");
-    scheduleDockAutoHide3D(7000);
-  };
-  dockBar.addEventListener("pointerenter", () => {
-    isDockHovered3D = true;
-    if (dockRevealTimer3D) clearTimeout(dockRevealTimer3D);
-  });
-  dockBar.addEventListener("pointerleave", () => {
-    isDockHovered3D = false;
-    if (plugin.settings.roxyDockExpandOnClickOnly) {
-      scheduleDockAutoHide3D(3200);
-    }
-  });
-
-  const ctrlGroup = document.createElement("div");
-  ctrlGroup.className = "atelier-roxy3d-ctrl-group";
-  dockBar.appendChild(ctrlGroup);
-
-  const dockPrimaryBtn = document.createElement("button");
-  dockPrimaryBtn.className = "atelier-roxy3d-ctrl-btn is-primary-reset";
-  dockPrimaryBtn.dataset.roxy3dAction = "dock-restore-primary";
-  dockPrimaryBtn.textContent = "首要";
-  dockPrimaryBtn.title = "还原为 3D 原画展厅首要导览提示";
-  ctrlGroup.appendChild(dockPrimaryBtn);
-
-  const quietBtn3D = document.createElement("button");
-  quietBtn3D.className = `atelier-roxy3d-ctrl-btn is-quiet-toggle${isQuietMode3D ? " is-active" : ""}`;
-  quietBtn3D.dataset.roxy3dAction = "toggle-quiet-mode-3d";
-  const sync3DQuietBtnState = () => {
-    const active = Boolean(plugin.settings.roxyQuietMode);
-    quietBtn3D.classList.toggle("is-active", active);
-    quietBtn3D.textContent = active ? "解封" : "静默";
-    quietBtn3D.title = active
-      ? `当前处于「静默值守」模式（抽阅封套等操作时不主动说话，仅在点击${mascotName}时说话）· 点击揭下静音小封条恢复正常说话`
-      : `开启「静默值守」模式：为${mascotName}贴上静音小封条，抽阅三维封套等操作时不再弹出气泡，仅在主动点击她时说话`;
-  };
-  sync3DQuietBtnState();
-  ctrlGroup.appendChild(quietBtn3D);
-
-  const minBtn = document.createElement("button");
-  minBtn.className = "atelier-roxy3d-ctrl-btn";
-  minBtn.dataset.roxy3dAction = "minimize";
-  minBtn.textContent = isMinimized ? "展开" : "最小化";
-  minBtn.title = isMinimized ? "展开手办框" : "最小化为紧凑铭牌";
-  ctrlGroup.appendChild(minBtn);
-
-  const hideBtn = document.createElement("button");
-  hideBtn.className = "atelier-roxy3d-ctrl-btn";
-  hideBtn.dataset.roxy3dAction = "hide-session";
-  hideBtn.textContent = "隐藏";
-  hideBtn.title = "本次会话暂时隐藏（可从顶栏「✦ 记录员」随时唤出）";
-  ctrlGroup.appendChild(hideBtn);
-
-  const disableBtn = document.createElement("button");
-  disableBtn.className = "atelier-roxy3d-ctrl-btn is-muted";
-  disableBtn.dataset.roxy3dAction = "disable-3d";
-  disableBtn.textContent = "关闭";
-  disableBtn.title = "永久关闭三维记录员（可在插件设置或顶栏重新开启）";
-  ctrlGroup.appendChild(disableBtn);
-
-  // 右侧：紧邻手办框的横向原画编目签气泡（默认几秒后自动收起，绝不常驻遮挡画面）
-  const bubble = document.createElement("div");
-  bubble.className = "atelier-roxy3d-bubble is-hidden";
-  mainRow.appendChild(bubble);
-
-  const bubbleHeader = document.createElement("div");
-  bubbleHeader.className = "atelier-roxy3d-bubble-header";
-  bubble.appendChild(bubbleHeader);
-
-  const bubbleMeta = document.createElement("div");
-  bubbleMeta.className = "atelier-roxy3d-bubble-meta";
-  bubbleHeader.appendChild(bubbleMeta);
-
-  const bubbleBadge = document.createElement("span");
-  bubbleBadge.className = "atelier-roxy3d-bubble-badge";
-  bubbleBadge.textContent = `✦ ${mascotName} · 档案室导览`;
-  bubbleMeta.appendChild(bubbleBadge);
-
-  const bubbleStep = document.createElement("span");
-  bubbleStep.className = "atelier-roxy3d-bubble-step";
-  bubbleStep.textContent = "";
-  bubbleMeta.appendChild(bubbleStep);
-
-  const bubbleCtrls = document.createElement("div");
-  bubbleCtrls.className = "atelier-roxy3d-bubble-ctrls";
-  bubbleHeader.appendChild(bubbleCtrls);
-
-  const restorePrimaryBtn = document.createElement("button");
-  restorePrimaryBtn.className = "atelier-roxy3d-bubble-restore";
-  restorePrimaryBtn.dataset.roxy3dAction = "restore-primary";
-  restorePrimaryBtn.textContent = "↺ 首要";
-  restorePrimaryBtn.title = "将气泡内容还原为 3D 原画展厅首要导览提示";
-  bubbleCtrls.appendChild(restorePrimaryBtn);
-
-  const bubbleCloseBtn = document.createElement("button");
-  bubbleCloseBtn.className = "atelier-roxy3d-bubble-close";
-  bubbleCloseBtn.dataset.roxy3dAction = "close-bubble";
-  bubbleCloseBtn.textContent = "×";
-  bubbleCloseBtn.title = "收起提示气泡";
-  bubbleCtrls.appendChild(bubbleCloseBtn);
-
-  const bubbleText = document.createElement("div");
-  bubbleText.className = "atelier-roxy3d-bubble-text";
-  bubble.appendChild(bubbleText);
-
-  // 阻断指针事件向底层 3D 画布冒泡，确保点击洛琪希挂件绝不误触 3D 封套或触发归位
-  [hitZone, dockBar, bubble].forEach((el) => {
-    ["pointerdown", "pointerup", "click"].forEach((evtName) => {
-      el.addEventListener(evtName, (ev) => {
-        ev.stopPropagation();
-      });
-    });
-  });
-
-  let bubbleTimer3D = null;
-  let cancelPinballAnim3D = null;
-
-  const trigger3DQBounce = () => {
-    if (space.settings && space.settings.reducedMotion) return;
-    avatarHost.classList.remove("roxy3d-pressing", "roxy3d-anim-qbounce");
-    void avatarHost.offsetWidth;
-    avatarHost.classList.add("roxy3d-anim-qbounce");
-  };
-
-  const trigger3DBubblePop = () => {
-    if (space.settings && space.settings.reducedMotion) return;
-    bubble.classList.remove("roxy3d-bubble-popping");
-    void bubble.offsetWidth;
-    bubble.classList.add("roxy3d-bubble-popping");
-  };
-
-  const hide3DBubble = () => {
-    if (bubbleTimer3D) {
-      clearTimeout(bubbleTimer3D);
-      bubbleTimer3D = null;
-    }
-    bubble.classList.remove("is-visible", "roxy3d-bubble-popping");
-    bubble.classList.add("is-hidden");
-  };
-
-  const show3DRecord = (record) => {
-    if (!record || coord.runaway3D || coord.isPinballFlying3D) return;
-    if (isMobile3D && isCurrently3DMinimized() && !record.userInitiated) {
-      return;
-    }
-    if (plugin.settings && plugin.settings.roxyQuietMode && !record.userInitiated) {
-      return;
-    }
-    const nextState =
-      ROXY_PORTRAIT_FILES[record.state] || ROXY_CHIBI_SPRITE_FILES[record.state]
-        ? record.state
-        : "explain";
-    widget.dataset.roxyState = coord.plushieState3D || nextState;
-
-    apply3DAvatarPose(coord.plushieState3D || nextState);
-
-    trigger3DQBounce();
-
-    if (record.message) {
-      bubbleBadge.textContent =
-        record.badgeText || `✦ ${mascotName} · ${STATE_LABELS[nextState] || "记录"}`;
-      bubbleBadge.className = `atelier-roxy3d-bubble-badge is-${nextState}`;
-      bubbleStep.textContent = record.stepHint || (record.isPrimary ? "首要" : "");
-      bubbleStep.style.display = bubbleStep.textContent ? "inline-flex" : "none";
-      restorePrimaryBtn.classList.toggle("is-active-primary", Boolean(record.isPrimary));
-
-      bubbleText.textContent = record.message;
-      bubble.classList.remove("is-hidden");
-      bubble.classList.add("is-visible");
-      trigger3DBubblePop();
-
-      if (bubbleTimer3D) clearTimeout(bubbleTimer3D);
-      const hideMs = record.autoHideMs ?? 5500;
-      if (hideMs > 0) {
-        bubbleTimer3D = setTimeout(() => {
-          hide3DBubble();
-        }, hideMs);
-      }
-    }
-  };
-
-  const summonRoxyBack3D = (e) => {
-    if (e) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
-    if (typeof cancelPinballAnim3D === "function") {
-      cancelPinballAnim3D();
-      cancelPinballAnim3D = null;
-    }
-    const wasPlushie = Boolean(coord.plushieState3D);
-    figureFrame.style.transform = "";
-    coord.runaway3D = false;
-    coord.isPinballFlying3D = false;
-    coord.plushieState3D = null;
-    coord.plushiePokeCount3D = 0;
-    coord.pokeStreak3D = 0;
-    if (plugin.settings.roxy3DMinimized) {
-      plugin.settings.roxy3DMinimized = false;
-      plugin.saveSettings().catch(() => {});
-    }
-    widget.classList.remove("is-runaway", "is-minimized", "is-pinball-rampage-3d", "is-plushie-mode");
-    widget.classList.add("is-expanded");
-    nameBtn.textContent = get3DDockModeLabel();
-    nameBtn.title = get3DDockModeTitle();
-    minBtn.textContent = "最小化";
-    apply3DAvatarPose("warn");
-    sync3DTopbarRoxyButton(plugin, space);
-    emitRoxyEvent(
-      plugin,
-      Object.assign({}, buildRoxyRunawayComplaintRecord(coord, wasPlushie), { userInitiated: true })
-    );
-  };
-
-  summonBtn3D.onclick = summonRoxyBack3D;
-  unplushieBtn3D.onclick = summonRoxyBack3D;
-  widget._summonRoxyBack3D = summonRoxyBack3D;
-
-  const restoreTo3DPrimary = (e) => {
-    if (e) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
-    if (coord.runaway3D || coord.plushieState3D) {
-      summonRoxyBack3D(e);
-      return;
-    }
-    if (plugin.settings.roxy3DMinimized) {
-      plugin.settings.roxy3DMinimized = false;
-      plugin.saveSettings().catch(() => {});
-      widget.classList.remove("is-minimized");
-      widget.classList.add("is-expanded");
-      nameBtn.textContent = get3DDockModeLabel();
-      nameBtn.title = get3DDockModeTitle();
-      minBtn.textContent = "最小化";
-    }
-    coord.pokeStreak3D = 0;
-    coord.deckIndex3D = 0;
-    coord.isShowingPrimary3D = true;
-    const primary = buildPrimary3DRecord(plugin, space);
-    emitRoxyEvent(
-      plugin,
-      Object.assign({}, primary, {
-        force: true,
-        userInitiated: true,
-        isPrimary: true,
-        stepHint: "首要",
-        autoHideMs: 6500
-      })
-    );
-  };
-
-  restorePrimaryBtn.onclick = restoreTo3DPrimary;
-  dockPrimaryBtn.onclick = restoreTo3DPrimary;
-
-  bubbleCloseBtn.onclick = (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    hide3DBubble();
-  };
-
-  hitZone.addEventListener("pointerdown", () => {
-    if (coord.isPinballFlying3D || coord.runaway3D) return;
-    if (space.settings && space.settings.reducedMotion) return;
-    avatarHost.classList.remove("roxy3d-anim-qbounce");
-    avatarHost.classList.add("roxy3d-pressing");
-  });
-  const clear3DPressing = () => {
-    avatarHost.classList.remove("roxy3d-pressing");
-  };
-  hitZone.addEventListener("pointerup", clear3DPressing);
-  hitZone.addEventListener("pointerleave", clear3DPressing);
-  hitZone.addEventListener("pointercancel", clear3DPressing);
-
-  hitZone.addEventListener("contextmenu", (e) => {
-    restoreTo3DPrimary(e);
-  });
-
-  const handle3DCharacterClick = (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-
-    revealDockTemporarily3D();
-
-    if (coord.isPinballFlying3D) return;
-    if (coord.runaway3D) {
-      summonRoxyBack3D(e);
-      return;
-    }
-
-    if (plugin.settings.roxy3DMinimized) {
-      plugin.settings.roxy3DMinimized = false;
-      plugin.saveSettings().catch(() => {});
-      widget.classList.remove("is-minimized");
-      widget.classList.add("is-expanded");
-      nameBtn.textContent = get3DDockModeLabel();
-      nameBtn.title = get3DDockModeTitle();
-      minBtn.textContent = "最小化";
-      restoreTo3DPrimary();
-      return;
-    }
-
-    if (coord.plushieState3D) {
-      coord.plushiePokeCount3D = (coord.plushiePokeCount3D || 0) + 1;
-      emitRoxyEvent(
-        plugin,
-        Object.assign({}, buildPlushiePokeReaction(coord.plushiePokeCount3D, coord.plushieState3D), {
-          userInitiated: true
-        })
-      );
-      return;
-    }
-
-    const now = Date.now();
-    const pokeDelta = e && e.shiftKey ? 25 : 1;
-    if (now - (coord.lastPokeAt3D || 0) < 15000) {
-      coord.pokeStreak3D = (coord.pokeStreak3D || 0) + pokeDelta;
-    } else {
-      coord.pokeStreak3D = pokeDelta;
-    }
-    coord.lastPokeAt3D = now;
-
-    if (coord.pokeStreak3D >= 100) {
-      const usePlushieBranch =
-        !coord._hasTriggeredPlushieOnce3D || Math.random() < 0.68;
-      if (usePlushieBranch) {
-        coord._hasTriggeredPlushieOnce3D = true;
-        coord.isPinballFlying3D = true;
-        const nextPlushie =
-          coord._lastPlushieVariant3D === "plushie01" ? "plushie02" : "plushie01";
-        coord._lastPlushieVariant3D = nextPlushie;
-
-        hide3DBubble();
-        if (typeof cancelPinballAnim3D === "function") {
-          cancelPinballAnim3D();
-        }
-        cancelPinballAnim3D = runPlushieTransformEasterEgg(figureFrame, {
-          onTransformMidpoint: () => {
-            coord.plushieState3D = nextPlushie;
-            coord.plushiePokeCount3D = 0;
-            widget.classList.add("is-plushie-mode");
-            widget.dataset.roxyState = nextPlushie;
-            apply3DAvatarPose(nextPlushie);
-          },
-          onComplete: () => {
-            cancelPinballAnim3D = null;
-            coord.isPinballFlying3D = false;
-            coord.pokeStreak3D = 0;
-            revealDockTemporarily3D();
-            emitRoxyEvent(plugin, {
-              type: `roxy3d:plushie_transformed_${nextPlushie}`,
-              state: nextPlushie,
-              badgeText: `✦ ${mascotName} · 替身玩偶术`,
-              stepHint: "百连击彩蛋",
-              priority: PRIORITY.CRITICAL,
-              force: true,
-              userInitiated: true,
-              autoHideMs: 12000,
-              message:
-                nextPlushie === "plushie01"
-                  ? "噗呼——！被您连戳满 100 下啦，我只好施展『米格路德替身玩偶术』躲去原画架后面休息会儿，手办框里这只纽扣眼布偶先陪您值班哦～"
-                  : "噗呼——！百连击达成！我已经切换成『蓬松Fumo布偶替身』啦，随时点下方按钮就能唤回我真身哦～"
-            });
-          }
-        });
-        return;
-      }
-
-      coord.isPinballFlying3D = true;
-      coord.currentState = "overpoke";
-      widget.dataset.roxyState = "overpoke";
-      apply3DAvatarPose("overpoke");
-      hide3DBubble();
-      widget.classList.add("is-pinball-rampage-3d");
-
-      if (typeof cancelPinballAnim3D === "function") {
-        cancelPinballAnim3D();
-      }
-      cancelPinballAnim3D = runSoloPinballFlight(figureFrame, {
-        bouncesBeforeExit: 4,
-        speedPxPerSec: 2550,
-        initialDirX: 1,
-        initialDirY: 1,
-        onComplete: () => {
-          cancelPinballAnim3D = null;
-          figureFrame.style.transform = "";
-          coord.isPinballFlying3D = false;
-          coord.runaway3D = true;
-          coord.pokeStreak3D = 0;
-          hide3DBubble();
-          widget.classList.remove("is-pinball-rampage-3d", "is-expanded", "is-minimized");
-          widget.classList.add("is-runaway");
-          sync3DTopbarRoxyButton(plugin, space);
-        }
-      });
-      return;
-    }
-
-    if (coord.pokeStreak3D >= 5) {
-      const pokeReaction = buildOverPokeReaction(coord.pokeStreak3D);
-      emitRoxyEvent(
-        plugin,
-        Object.assign({}, pokeReaction, {
-          force: true,
-          userInitiated: true,
-          stepHint: `连戳 ×${coord.pokeStreak3D}`,
-          autoHideMs: 7500
-        })
-      );
-      return;
-    }
-
-    const deck = buildRoxyConsultationDeck(plugin, { items: space.items || [] });
-    if (deck.length === 0) {
-      restoreTo3DPrimary();
-      return;
-    }
-
-    const idx = (coord.deckIndex3D || 0) % deck.length;
-    coord.deckIndex3D = (idx + 1) % deck.length;
-    const card = deck[idx];
-
-    emitRoxyEvent(
-      plugin,
-      Object.assign({}, card, {
-        force: true,
-        userInitiated: true,
-        isPrimary: false,
-        stepHint: `咨讯 ${idx + 1}/${deck.length}`,
-        autoHideMs: 7500
-      })
-    );
-  };
-
-  hitZone.onclick = handle3DCharacterClick;
-
-  // 三维静默值守模式切换（贴上嘴部白色小封条动效 / 独立原位飘落解封动效 + 拦截抽阅封套等非主动点击气泡）
-  let bandageAnimTimer3D = null;
-  quietBtn3D.onclick = async (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (bandageAnimTimer3D) {
-      clearTimeout(bandageAnimTimer3D);
-      bandageAnimTimer3D = null;
-    }
-    const nextQuiet = !plugin.settings.roxyQuietMode;
-    plugin.settings.roxyQuietMode = nextQuiet;
-    sync3DQuietBtnState();
-
-    if (nextQuiet) {
-      applyMouthBandageGeometry(bandage3DEl, "chibi3d", widget.dataset.roxyState || "explain");
-      hide3DBubble();
-      widget.classList.add("is-quiet-mode");
-      playBandageStickOnAnimation(bandage3DEl, {
-        onImpact: () => trigger3DQBounce()
-      });
-      if (globalThis.__BangumiManagerNotice) {
-        new globalThis.__BangumiManagerNotice(`已开启「静默值守」：抽阅原画封套等操作时不再弹出气泡，仅在主动点击${mascotName}时说话`);
-      }
-      await plugin.saveSettings().catch(() => {});
-    } else {
-      spawnDetachedFallingBandage(bandage3DEl, {
-        hostEl: (space && (space.ui || space.root)) || document.body,
-        stageEl: avatarHost,
-        isChibi: true,
-        anchorEl: (space && (space.ui || space.root)) || null,
-        paneEl: (space && space.root) || null,
-        is3D: true
-      });
-      widget.classList.remove("is-quiet-mode");
-      if (bandage3DEl._roxyStickCleanup) {
-        try {
-          bandage3DEl._roxyStickCleanup();
-        } catch (_) {}
-        bandage3DEl._roxyStickCleanup = null;
-      }
-      if (bandage3DEl._roxyStickAnim) {
-        try {
-          bandage3DEl._roxyStickAnim.cancel();
-        } catch (_) {}
-        bandage3DEl._roxyStickAnim = null;
-      }
-      bandage3DEl.classList.remove("is-visible", "is-sticking", "is-dropping");
-      emitRoxyEvent(plugin, {
-        type: "roxy3d:quiet_unsealed",
-        state: "surprised",
-        badgeText: `✦ ${mascotName} · 解除封条`,
-        stepHint: "恢复播报",
-        priority: PRIORITY.HIGH,
-        force: true,
-        userInitiated: true,
-        autoHideMs: 6500,
-        message: "噗哈——！嘴上的静音小封条揭下来啦，接下来在 3D 原画展厅里我会继续为您播报动态的！"
-      });
-      await plugin.saveSettings().catch(() => {});
-    }
-  };
-
-  nameBtn.onclick = async (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (isCurrently3DMinimized()) {
-      if (isMobile3D) {
-        coord.mobile3DExpanded = true;
-      } else {
-        plugin.settings.roxy3DMinimized = false;
-        await plugin.saveSettings().catch(() => {});
-      }
-      widget.classList.remove("is-minimized");
-      widget.classList.add("is-expanded");
-      nameBtn.textContent = get3DDockModeLabel();
-      nameBtn.title = get3DDockModeTitle();
-      minBtn.textContent = "最小化";
-      restoreTo3DPrimary();
-      return;
-    }
-    const nextAutoCollapse = !plugin.settings.roxyDockExpandOnClickOnly;
-    plugin.settings.roxyDockExpandOnClickOnly = nextAutoCollapse;
-    await plugin.saveSettings().catch(() => {});
-    widget.classList.toggle("is-dock-auto-collapse", nextAutoCollapse);
-    if (nextAutoCollapse) {
-      widget.classList.add("is-dock-revealed");
-      scheduleDockAutoHide3D(4500);
-    } else {
-      if (dockRevealTimer3D) clearTimeout(dockRevealTimer3D);
-      widget.classList.remove("is-dock-revealed");
-    }
-    nameBtn.textContent = get3DDockModeLabel();
-    nameBtn.title = get3DDockModeTitle();
-    if (globalThis.__BangumiManagerNotice) {
-      new globalThis.__BangumiManagerNotice(
-        nextAutoCollapse
-          ? "已切换为「点击看板娘后才长出底部小横条」（4.5秒后自动收起）"
-          : "已切换为「常驻显示底部小横条」"
-      );
-    }
-  };
-
-  minBtn.onclick = async (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const nextMin = !isCurrently3DMinimized();
-    if (isMobile3D) {
-      coord.mobile3DExpanded = !nextMin;
-    } else {
-      plugin.settings.roxy3DMinimized = nextMin;
-      await plugin.saveSettings();
-    }
-    widget.classList.toggle("is-minimized", nextMin);
-    widget.classList.toggle("is-expanded", !nextMin);
-    nameBtn.textContent = get3DDockModeLabel();
-    nameBtn.title = get3DDockModeTitle();
-    minBtn.textContent = nextMin ? "展开" : "最小化";
-    minBtn.title = nextMin ? "展开手办框" : "最小化为紧凑铭牌";
-    if (nextMin) {
-      hide3DBubble();
-    }
-  };
-
-  hideBtn.onclick = (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    coord.sessionHidden3D = true;
-    hide3DBubble();
-    widget.remove();
-    sync3DTopbarRoxyButton(plugin, space);
-  };
-
-  disableBtn.onclick = async (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    plugin.settings.enableRoxy3DMascot = false;
-    await plugin.saveSettings();
-    hide3DBubble();
-    widget.remove();
-    sync3DTopbarRoxyButton(plugin, space);
-    if (globalThis.__BangumiManagerNotice) {
-      new globalThis.__BangumiManagerNotice("已关闭三维馆藏记录员（可在插件设置或三维顶栏重新开启）");
-    }
-  };
-
-  coord.listeners3D.add(show3DRecord);
-  widget._cleanupRoxy3D = () => {
-    coord.listeners3D.delete(show3DRecord);
-    if (bandageAnimTimer3D) clearTimeout(bandageAnimTimer3D);
-    if (bandage3DEl && bandage3DEl._roxyStickCleanup) {
-      try {
-        bandage3DEl._roxyStickCleanup();
-      } catch (_) {}
-    }
-    if (dockRevealTimer3D) clearTimeout(dockRevealTimer3D);
-    if (bubbleTimer3D) clearTimeout(bubbleTimer3D);
-    if (typeof cancelPinballAnim3D === "function") {
-      cancelPinballAnim3D();
-      cancelPinballAnim3D = null;
-    }
-  };
-
-  // 若序幕已结束（如 bootMode === "none" 或重新开启记录员），立即展示首要导览
-  if (isRunaway3D || (isMobile3D && isMinimized)) {
-    hide3DBubble();
-  } else if (space.spaceState !== "boot" && !plugin.settings.roxyQuietMode) {
-    const primary = buildPrimary3DRecord(plugin, space);
-    show3DRecord(
-      Object.assign({}, primary, {
-        stepHint: "首要",
-        autoHideMs: 6500
-      })
-    );
-  }
-
-  return widget;
-}
-
-/**
- * 三维原画档案室 · 像素洛琪希桌角手办框样式（边缘低打扰、非交互区 pointer-events: none、单次 Q 弹、连戳×100替身玩偶与乱弹彩蛋、嘴部静音小封条）
- */
-function getRoxy3DMascotStyles() {
-  return [
-    "@keyframes roxy3d-q-bounce{0%{transform:scaleX(1) scaleY(1);}28%{transform:scaleX(1.075) scaleY(0.875);}60%{transform:scaleX(0.955) scaleY(1.052);}82%{transform:scaleX(1.018) scaleY(0.986);}100%{transform:scaleX(1) scaleY(1);}}",
-    "@keyframes roxy3d-bubble-pop{0%{opacity:0;transform:translateX(-6px) scale(0.93);}70%{opacity:1;transform:translateX(2px) scale(1.012);}100%{opacity:1;transform:translateX(0) scale(1);}}",
-    "@keyframes roxy-bandage-stick{0%{opacity:0;transform:translate(-50%,-82%) scale(2.42) rotate(calc(var(--roxy-bandage-rot,-2deg) - 20deg));}56%{opacity:1;transform:translate(-50%,-50%) scale(0.82,0.86) rotate(calc(var(--roxy-bandage-rot,-2deg) + 5deg));}78%{opacity:1;transform:translate(-50%,-50%) scale(1.10,0.94) rotate(calc(var(--roxy-bandage-rot,-2deg) - 2deg));}100%{opacity:1;transform:translate(-50%,-50%) scale(1) rotate(var(--roxy-bandage-rot,-2deg));}}",
-    "@keyframes roxy-bandage-peel-drop{0%{opacity:1;transform:translate(-50%,-50%) scale(1) rotate(var(--roxy-bandage-rot,-2deg));}32%{opacity:1;transform:translate(-34%,-44%) scale(1.05,0.92) rotate(calc(var(--roxy-bandage-rot,-2deg) + 22deg));}100%{opacity:0;transform:translate(-14%,26px) scale(0.78) rotate(calc(var(--roxy-bandage-rot,-2deg) + 52deg));}}",
-    ".roxy-mouth-bandage{position:absolute;z-index:5;pointer-events:none !important;display:none;align-items:center;justify-content:center;border-radius:999px;background:linear-gradient(180deg,#fffefb 0%,#f7efe2 100%);border:1px solid rgba(138,98,64,0.68);box-shadow:0 1.5px 4px rgba(36,24,14,0.22),inset 0 0.5px 0 rgba(255,255,255,0.95);transform:translate(-50%,-50%) rotate(var(--roxy-bandage-rot,-4deg));transform-origin:50% 50%;}",
-    ".roxy-mouth-bandage::before,.roxy-mouth-bandage::after{content:\"\";position:absolute;top:22%;bottom:22%;width:1.2px;border-radius:1px;background:rgba(158,116,80,0.34);}",
-    ".roxy-mouth-bandage::before{left:22%;}",
-    ".roxy-mouth-bandage::after{right:22%;}",
-    ".roxy-mouth-bandage-cross{display:block;font-size:6.5px;font-weight:900;line-height:1;color:#d2695a;opacity:0.88;transform:scale(0.88);user-select:none;}",
-    ".roxy-mouth-bandage.is-3d .roxy-mouth-bandage-cross{font-size:5px;transform:scale(0.78);}",
-    ".roxy-mouth-bandage.is-visible{display:inline-flex;}",
-    ".roxy-mouth-bandage.is-sticking{animation:roxy-bandage-stick 0.42s cubic-bezier(0.22,1,0.36,1) 1 forwards;}",
-    ".roxy-mouth-bandage.is-dropping{animation:roxy-bandage-peel-drop 0.38s cubic-bezier(0.22,1,0.36,1) 1 forwards;}",
-    ".roxy-detached-falling-bandage{position:fixed !important;z-index:9999 !important;pointer-events:none !important;box-shadow:0 3px 8px rgba(36,24,14,0.22),inset 0 0.5px 0 rgba(255,255,255,0.95);}",
-    /* 左上角原画桌角位置，绝不进入封套核心画布中心，绝不遮挡详情栏、笔记纸页、底栏或 Hover 提示 */
-    ".atelier-roxy3d-widget{position:absolute;left:clamp(24px,4vw,64px);top:clamp(78px,9.4vh,104px);z-index:32;pointer-events:none!important;display:flex;flex-direction:column;align-items:flex-start;gap:5px;user-select:none;transition:top .28s cubic-bezier(.16,1,.3,1),opacity .28s ease;}",
-    ".atelier-roxy3d-widget.is-pinball-rampage-3d{pointer-events:none!important;z-index:999!important;}",
-    /* 高分精选模式下自动下移让出 .atelier-curation-banner 横幅空间 */
-    ".bangumi-3d-root[data-lens-mode=\"highscore\"][data-space-state=\"array\"] .atelier-roxy3d-widget{top:clamp(118px,14vh,146px);}",
-    /* 序幕动画期间隐藏，随主 UI 一同显现 */
-    ".bangumi-3d-root[data-space-state=\"boot\"] .atelier-roxy3d-widget{opacity:0;pointer-events:none!important;}",
-    ".atelier-roxy3d-main-row{display:flex;align-items:flex-start;gap:10px;pointer-events:none!important;}",
-    /* 原画纸本手办小座框 */
-    ".atelier-roxy3d-figure-frame{position:relative;width:72px;height:82px;border-radius:6px;border:1px solid rgba(155,114,71,0.48);background:linear-gradient(180deg,rgba(250,246,238,0.95) 0%,rgba(237,230,217,0.95) 100%);box-shadow:0 8px 20px rgba(24,26,22,0.09),inset 0 1px 0 rgba(255,255,255,0.8);display:flex;align-items:center;justify-content:center;pointer-events:none!important;transform-origin:50% 50%;will-change:transform;}",
-    ".atelier-roxy3d-widget.is-minimized .atelier-roxy3d-figure-frame,.atelier-roxy3d-widget.is-runaway .atelier-roxy3d-figure-frame,.atelier-roxy3d-widget.is-runaway .atelier-roxy3d-bubble,.atelier-roxy3d-widget.is-pinball-rampage-3d .atelier-roxy3d-bubble{display:none!important;}",
-    ".atelier-roxy3d-pin{position:absolute;width:3.5px;height:3.5px;border-radius:50%;background:#9b7247;opacity:0.75;pointer-events:none!important;}",
-    ".atelier-roxy3d-pin.is-tl{top:4px;left:4px;}.atelier-roxy3d-pin.is-tr{top:4px;right:4px;}.atelier-roxy3d-pin.is-bl{bottom:13px;left:4px;}.atelier-roxy3d-pin.is-br{bottom:13px;right:4px;}",
-    ".atelier-roxy3d-avatar-host{position:relative;width:66px;height:70px;margin-top:-8px;display:flex;align-items:center;justify-content:center;transform-origin:50% 100%;pointer-events:none!important;will-change:transform;transition:transform .16s cubic-bezier(0.34,1.56,0.64,1);}",
-    ".atelier-roxy3d-chibi-sprite{width:64px;height:68px;object-fit:contain;object-position:bottom center;pointer-events:none!important;user-select:none;}",
-    ".atelier-roxy3d-avatar-host *{pointer-events:none!important;}",
-    ".atelier-roxy3d-avatar-host.roxy3d-pressing{transform:scaleX(1.07) scaleY(0.88)!important;transition:transform .09s ease-out!important;}",
-    ".atelier-roxy3d-avatar-host.roxy3d-anim-qbounce{animation:roxy3d-q-bounce 0.42s cubic-bezier(0.34,1.56,0.64,1) 1 forwards;}",
-    ".atelier-roxy3d-subplaque{position:absolute;left:0;right:0;bottom:0;height:12px;background:rgba(155,114,71,0.14);border-top:1px solid rgba(155,114,71,0.3);font-size:7.5px;font-weight:700;letter-spacing:0.08em;color:#7a5835;display:flex;align-items:center;justify-content:center;pointer-events:none!important;}",
-    ".atelier-roxy3d-hit-zone{position:absolute;inset:0;border-radius:6px;pointer-events:auto!important;cursor:pointer;-webkit-tap-highlight-color:transparent;}",
-    ".atelier-roxy3d-widget.is-pinball-rampage-3d .atelier-roxy3d-hit-zone{pointer-events:none!important;}",
-    /* 底部紧凑控制条（支持按需点击看板娘后生长，弹飞时向下收起隐藏） */
-    ".atelier-roxy3d-dock{pointer-events:auto!important;display:inline-flex;align-items:center;gap:3px;padding:2px 6px;max-width:450px;max-height:36px;border-radius:4px;border:1px solid rgba(155,114,71,0.42);background:rgba(246,242,234,0.96);box-shadow:0 4px 12px rgba(24,26,22,0.08);transform-origin:15% 0%;transition:transform 0.22s cubic-bezier(0.34,1.56,0.64,1),opacity 0.16s ease,max-width 0.22s ease,max-height 0.22s ease,padding 0.18s ease;}",
-    ".atelier-roxy3d-widget.is-dock-auto-collapse:not(.is-minimized):not(.is-runaway):not(.is-plushie-mode):not(.is-dock-revealed) .atelier-roxy3d-dock{max-width:0!important;max-height:0!important;padding:0!important;margin:0!important;border-width:0!important;opacity:0!important;transform:translateY(-6px) scale(0.85)!important;pointer-events:none!important;overflow:hidden!important;}",
-    ".atelier-roxy3d-widget.is-pinball-rampage-3d .atelier-roxy3d-dock{transform:translateY(20px) scale(0.9)!important;opacity:0!important;pointer-events:none!important;}",
-    ".bangumi-3d-root button.atelier-roxy3d-summon-btn,.bangumi-3d-root button.atelier-roxy3d-unplushie-btn{display:none;cursor:pointer;padding:3px 9px;border:none;border-radius:4px;background:linear-gradient(135deg,#8f683d,#b8543d);color:#fffdf9;font-size:10.5px;font-weight:700;line-height:1.3;white-space:nowrap;}",
-    ".atelier-roxy3d-widget.is-runaway button.atelier-roxy3d-summon-btn{display:inline-flex!important;align-items:center;gap:4px;}",
-    ".atelier-roxy3d-widget.is-plushie-mode button.atelier-roxy3d-unplushie-btn{display:inline-flex!important;align-items:center;gap:4px;}",
-    ".atelier-roxy3d-widget.is-runaway button.atelier-roxy3d-name-btn,.atelier-roxy3d-widget.is-runaway .atelier-roxy3d-ctrl-group{display:none!important;}",
-    ".bangumi-3d-root button.atelier-roxy3d-name-btn{cursor:pointer;padding:1px 4px;border:none;background:transparent;font-size:10px;font-weight:700;color:#8f683d;line-height:1.2;white-space:nowrap;}",
-    ".bangumi-3d-root button.atelier-roxy3d-name-btn:hover{text-decoration:underline;}",
-    ".atelier-roxy3d-ctrl-group{display:inline-flex;align-items:center;gap:2px;padding-left:3px;border-left:1px solid rgba(198,190,178,0.7);}",
-    ".bangumi-3d-root button.atelier-roxy3d-ctrl-btn{cursor:pointer;padding:1px 4px;border:none;border-radius:3px;background:transparent;font-size:10px;color:#6e685e;line-height:1.2;transition:all .12s ease;white-space:nowrap;}",
-    ".bangumi-3d-root button.atelier-roxy3d-ctrl-btn:hover{background:rgba(155,114,71,0.12);color:#8f683d;}",
-    ".bangumi-3d-root button.atelier-roxy3d-ctrl-btn.is-primary-reset{color:#8f683d;font-weight:600;}",
-    ".bangumi-3d-root button.atelier-roxy3d-ctrl-btn.is-quiet-toggle.is-active{color:#b44c36;font-weight:700;background:rgba(180,76,54,0.12);}",
-    ".bangumi-3d-root button.atelier-roxy3d-ctrl-btn.is-muted:hover{color:#b84a39;}",
-    /* 横向原画纸签气泡 */
-    ".atelier-roxy3d-bubble{pointer-events:auto!important;max-width:258px;padding:8px 11px;border-radius:4px 8px 8px 8px;border:1px solid rgba(155,114,71,0.46);border-left:3px solid var(--cel-accent,#9b7247);background:rgba(250,246,238,0.96);backdrop-filter:blur(8px);box-shadow:0 10px 26px rgba(24,26,22,0.11);transform-origin:0% 24%;transition:opacity .18s ease,transform .18s ease;}",
-    ".bangumi-3d-root[data-note-sheet=\"open\"] .atelier-roxy3d-bubble{max-width:254px;}",
-    ".atelier-roxy3d-bubble.is-hidden{opacity:0;transform:translateX(-6px) scale(0.95);pointer-events:none!important;visibility:hidden;}",
-    ".atelier-roxy3d-bubble.is-visible{opacity:1;transform:translateX(0) scale(1);pointer-events:auto!important;visibility:visible;}",
-    ".atelier-roxy3d-bubble.roxy3d-bubble-popping{animation:roxy3d-bubble-pop 0.26s cubic-bezier(0.34,1.56,0.64,1) 1 forwards;}",
-    ".atelier-roxy3d-bubble-header{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;padding-bottom:3px;border-bottom:1px dashed rgba(155,114,71,0.32);}",
-    ".atelier-roxy3d-bubble-meta{display:inline-flex;align-items:center;gap:5px;min-width:0;}",
-    ".atelier-roxy3d-bubble-badge{font-size:10.5px;font-weight:700;letter-spacing:0.03em;color:#8f683d;white-space:nowrap;}",
-    ".atelier-roxy3d-bubble-badge.is-success{color:#357253;}",
-    ".atelier-roxy3d-bubble-badge.is-warn,.atelier-roxy3d-bubble-badge.is-panic,.atelier-roxy3d-bubble-badge.is-overpoke{color:#b44c36;}",
-    ".atelier-roxy3d-bubble-badge.is-warn2{color:#a25d22;}",
-    ".atelier-roxy3d-bubble-badge.is-surprised{color:#296aa8;}",
-    ".atelier-roxy3d-bubble-step{font-size:9.5px;padding:0 5px;border-radius:999px;background:rgba(155,114,71,0.14);color:#6e685e;font-weight:600;white-space:nowrap;}",
-    ".atelier-roxy3d-bubble-ctrls{display:inline-flex;align-items:center;gap:3px;flex-shrink:0;}",
-    ".bangumi-3d-root button.atelier-roxy3d-bubble-restore{cursor:pointer;padding:1px 5px;border-radius:3px;border:1px solid rgba(155,114,71,0.4);background:rgba(255,252,245,0.85);color:#8f683d;font-size:9.5px;font-weight:600;line-height:1.3;transition:all .12s ease;}",
-    ".bangumi-3d-root button.atelier-roxy3d-bubble-restore:hover{background:#8f683d;color:#fffdf9;border-color:#8f683d;}",
-    ".bangumi-3d-root button.atelier-roxy3d-bubble-restore.is-active-primary{display:none!important;}",
-    ".bangumi-3d-root button.atelier-roxy3d-bubble-close{cursor:pointer;width:16px;height:16px;padding:0;border:none;background:transparent;color:#716b61;font-size:12px;line-height:1;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;}",
-    ".bangumi-3d-root button.atelier-roxy3d-bubble-close:hover{background:rgba(24,26,22,0.08);color:#181a16;}",
-    ".atelier-roxy3d-bubble-text{font-size:11.8px;line-height:1.46;color:#181a16;word-break:break-word;}",
-    ".bangumi-3d-root button.atelier-roxy3d-topbar-btn.is-roxy3d-off{border-bottom:1px dashed #8f683d;color:#8f683d;}",
-    ".bangumi-3d-root button.atelier-roxy3d-topbar-btn.is-roxy3d-summon{border-bottom:1px solid #b44c36;color:#b44c36;font-weight:700;}",
-    "@media (max-width: 680px){",
-    "  .atelier-roxy3d-widget{left:12px!important;top:102px!important;bottom:auto!important;transform:scale(0.8);transform-origin:0% 0%;}",
-    "  .bangumi-3d-root[data-space-state=\"entering-detail\"] .atelier-roxy3d-bubble,.bangumi-3d-root[data-space-state=\"detail\"] .atelier-roxy3d-bubble{display:none!important;}",
-    "  .atelier-roxy3d-bubble{max-width:206px!important;padding:6px 9px!important;}",
-    "}",
-    ".atelier-roxy3d-widget.is-mobile-roxy3d.is-minimized .atelier-roxy3d-ctrl-group{display:none!important;}",
-    ".atelier-roxy3d-widget.is-mobile-roxy3d.is-minimized .atelier-roxy3d-dock{padding:3px 9px;border-radius:999px;background:rgba(250,246,238,0.92);}",
-    ".bangumi-3d-root.is-virtual-landscape .atelier-roxy3d-widget{left:max(34px,env(safe-area-inset-top))!important;top:50px!important;transform:scale(0.86)!important;transform-origin:0% 0%!important;}",
-    ".bangumi-3d-root.is-virtual-landscape[data-lens-mode=\"highscore\"][data-space-state=\"array\"] .atelier-roxy3d-widget{top:86px!important;}",
-    ".bangumi-3d-root.is-mobile-portrait .atelier-roxy3d-widget{left:12px!important;top:calc(max(34px,env(safe-area-inset-top)) + 84px)!important;transform:scale(0.85)!important;transform-origin:0% 0%!important;}"
-  ].join("\n");
-}
-
 module.exports = {
   PRIORITY,
   ROXY_PORTRAIT_FILES,
@@ -5766,15 +4178,10 @@ module.exports = {
   resetRoxyGestureMemory,
   emitRoxyEvent,
   buildPrimaryDeskRecord,
-  buildPrimary3DRecord,
-  buildRoxy3DAnimePullEasterEgg,
   applyMouthBandageGeometry,
   buildRoxyConsultationDeck,
   bindRoxyLeafBoundsAnchor,
   mountRoxy2DMascot,
   syncTopbarRoxyButton,
   getRoxy2DMascotStyles,
-  mountRoxy3DMascot,
-  sync3DTopbarRoxyButton,
-  getRoxy3DMascotStyles
 };

@@ -19,7 +19,7 @@ module.exports = String.raw`
   --bm7-panel-bg: var(--bm7-surface);
   --bm7-blur: 0px;
   --bm7-live: #e5484d;
-  --bm7-ok: #2f9e6e;
+  --bm7-ok: color-mix(in srgb,var(--bm7-ink) 70%,var(--bm7-accent));
   --bm7-gold: #c6922a;
   --bm7-radius: 16px;
   --bm7-radius-s: 10px;
@@ -44,13 +44,13 @@ module.exports = String.raw`
 }
 
 .theme-dark .bm7-root,.bm7-root[data-bm7-theme="cinema"]{
-  --bm7-ok:#4cc38a;--bm7-live:#ff6b6f;--bm7-gold:#e3b34f;
+  --bm7-ok:#acbccd;--bm7-live:#ff6b6f;--bm7-gold:#e3b34f;
   --bm7-seg-bg: rgb(0 0 0 / .28);
   --bm7-seg-active-bg: color-mix(in srgb, var(--bm7-ink) 15%, var(--bm7-surface));
   --bm7-seg-active-ink: var(--bm7-ink);
   --bm7-seg-active-shadow: 0 2px 8px rgb(0 0 0 / .38), inset 0 1px 0 rgb(255 255 255 / .09);
 }
-.theme-light .bm7-root[data-bm7-theme="cinema"]{--bm7-ok:#4cc38a;}
+.theme-light .bm7-root[data-bm7-theme="cinema"]{--bm7-ok:#acbccd;}
 
 /* ====================== 暖色纸本 ====================== */
 .bm7-root[data-bm7-theme="paper"]{
@@ -108,7 +108,7 @@ module.exports = String.raw`
   --bm7-bg: #eef6fd; --bm7-surface: #ffffff; --bm7-surface-2: #e3f0fb; --bm7-surface-3: #d6e8f8;
   --bm7-line: #cadef2; --bm7-ink: #1d2d44; --bm7-ink-2: #4c627e; --bm7-ink-3: #788ea9;
   --bm7-accent: #2876de; --bm7-accent-ink: #ffffff; --bm7-panel-bg: rgb(255 255 255 / .90); --bm7-blur: 12px;
-  --bm7-gold: #d48c28; --bm7-ok: #26996c;
+  --bm7-gold: #d48c28; --bm7-ok: #465f74;
   --bm7-shadow: 0 1px 2px rgb(28 72 132 / .05), 0 14px 32px -20px rgb(28 72 132 / .24);
 }
 .theme-dark .bm7-root[data-bm7-theme="cel"]{
@@ -152,8 +152,7 @@ module.exports = String.raw`
   -webkit-backdrop-filter: blur(var(--bm7-blur));
   backdrop-filter: blur(var(--bm7-blur));
 }
-.bm7-root:not([data-bm7-theme="follow"]) .curator-filter-pill.is-active,
-.bm7-root:not([data-bm7-theme="follow"]) .curator-top-btn.is-3d-entry{
+.bm7-root:not([data-bm7-theme="follow"]) .curator-filter-pill.is-active{
   background: var(--bm7-accent) !important; border-color: var(--bm7-accent) !important; color: var(--bm7-accent-ink) !important;
 }
 

@@ -561,9 +561,11 @@ function renderFeed(host, events, opts = {}) {
  *  - 在看作品 → 以笔记修改时间生成一条 episode 事件（看到第 N 集）
  * 主线数据层上线真实事件日志后，传入真实 events 即可，本函数只作兜底。
  */
-function deriveAnimeEventsFromItems(items, getCover) {
+function deriveAnimeEventsFromItems(items, getCover, opts = {}) {
+  const includeMtimeDerived = opts && opts.includeMtimeDerived !== undefined ? Boolean(opts.includeMtimeDerived) : true;
   const out = [];
   for (const it of Array.isArray(items) ? items : []) {
+    if (!it) continue;
     const key = it.subjectId ? String(it.subjectId) : it.file && it.file.path;
     const cover = getCover ? getCover(it) : it.cover;
     const mtime =
@@ -578,14 +580,14 @@ function deriveAnimeEventsFromItems(items, getCover) {
       if (!d || !rvBody) continue;
       out.push({ id: `rv-${key}-${rv.id || out.length}`, ts: d.getTime(), type: "review", key, title: it.name, cover, text: rvBody.slice(0, 80) });
     }
-    if (!mtime) continue;
+    if (!mtime || (!includeMtimeDerived && !it.isSamplePreviewItem)) continue;
     const watched = Number(it.watchedEpisodes) || 0;
     if (it.state === "在看" && watched > 0) {
-      out.push({ id: `ep-${key}`, ts: mtime, type: "episode", key, title: it.name, cover, epFrom: watched, epTo: watched });
+      out.push({ id: `ep-${key}`, ts: mtime, type: "episode", derived: true, key, title: it.name, cover, epFrom: watched, epTo: watched });
     } else if (it.state === "已看") {
-      out.push({ id: `cp-${key}`, ts: mtime, type: "complete", key, title: it.name, cover });
+      out.push({ id: `cp-${key}`, ts: mtime, type: "complete", derived: true, key, title: it.name, cover });
       if (it.personalScore !== null && it.personalScore !== undefined && Number.isFinite(Number(it.personalScore))) {
-        out.push({ id: `rt-${key}`, ts: mtime - 1000, type: "rate", key, title: it.name, cover, score: Number(it.personalScore) });
+        out.push({ id: `rt-${key}`, ts: mtime - 1000, type: "rate", derived: true, key, title: it.name, cover, score: Number(it.personalScore) });
       }
     }
   }

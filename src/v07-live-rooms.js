@@ -17,7 +17,7 @@
  *   status：0 未开播 · 1 直播中 · 2 轮播中
  */
 const { Notice } = require("obsidian");
-const { h, clear, icon, button, iconButton, toggleRow, segmented, popover, formatCount, formatRelative, toDate, platformInfo, emptyState } = require("./v07-core.js");
+const { h, clear, icon, button, iconButton, toggleRow, segmented, popover, formatCount, formatRelative, liveRelativeTimeEl, toDate, platformInfo, emptyState } = require("./v07-core.js");
 const { isTabletEnv, isIosEnv } = require("./platform-env.js");
 
 const STATUS = {
@@ -247,7 +247,9 @@ function renderLiveRooms(host, provider, opts = {}) {
             h("span.bm7-live-meta", [
               room.status === 1 && room.online ? h("span", { text: `人气 ${formatCount(room.online)}` }) : null,
               room.areaName ? h("span", { text: room.areaName }) : null,
-              room.status === 1 && room.liveTime ? h("span", { text: `${formatRelative(toDate(room.liveTime))}开播` }) : null,
+              room.status === 1 && room.liveTime
+                ? liveRelativeTimeEl(room.liveTime, { suffix: "开播", titlePrefix: "开播时间：" })
+                : null,
               h("span.bm7-live-id", { text: `房间 ${room.roomId}` })
             ])
           ]),
@@ -292,7 +294,9 @@ function renderLiveRooms(host, provider, opts = {}) {
       });
       foot.append(h("div.bm7-live-add", [input, button("关注", { icon: "plus", variant: "primary", onClick: add })]), err);
     } else {
-      const last = settings.lastCheckedAt ? `${formatRelative(toDate(settings.lastCheckedAt))}更新` : "";
+      const lastEl = settings.lastCheckedAt
+        ? liveRelativeTimeEl(settings.lastCheckedAt, { suffix: "更新", titlePrefix: "最近一次开播监测：" })
+        : null;
       const mobileModeLabel = !desktop
         ? settings.mobileOpenMode === "ask"
           ? " · 点击选打开方式"
@@ -307,7 +311,7 @@ function renderLiveRooms(host, provider, opts = {}) {
       foot.append(
         h("span.bm7-live-note", [
           settings.monitor ? h("span.bm7-live-monitor-on", [icon("broadcast", 13), "开播监测中"]) : h("span", { text: "开播监测已关闭" }),
-          last ? h("span", { text: ` · ${last}` }) : null,
+          lastEl ? h("span", ["\u00A0·\u00A0", lastEl]) : null,
           mobileModeLabel ? h("span", { text: mobileModeLabel }) : null
         ])
       );

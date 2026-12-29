@@ -92,7 +92,7 @@ async function requestNetabaApi(url) {
         url,
         method: "GET",
         headers: {
-          "User-Agent": "ObsidianBangumiManager/0.9.5 (https://github.com/Curelove/bangumi-manager)"
+          "User-Agent": "ObsidianBangumiManager/0.9.5 (https://github.com/Curelove/Roxymi)"
         }
       });
       if (resp.status === 200) {
@@ -434,7 +434,7 @@ function renderNativeTrendSvg(container, normData, options = {}) {
     text: "全周期"
   });
 
-  // 3D 原画室详情面板专属：4 格关键趋势指标摘要条（解决小面板只看曲线难以速读极值与涨跌的问题）
+  // 紧凑详情面板：4 格关键趋势指标摘要条（解决小面板只看曲线难以速读极值与涨跌的问题）
   const statsStrip = isAtelier ? wrapper.createDiv("atelier-trend-stats-grid") : null;
 
   // 主图表画布容器（具备相对定位以承载 Tooltip）

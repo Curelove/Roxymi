@@ -283,7 +283,7 @@ async function fetchSeasonalAnimeFromBangumi(plugin, yearNum, seasonMonth = "10"
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json",
-          "User-Agent": "curelove/obsidian-bangumi-manager (https://github.com/Curelove/bangumi-manager)"
+          "User-Agent": "curelove/obsidian-bangumi-manager (https://github.com/Curelove/Roxymi)"
         },
         body: JSON.stringify({
           keyword: "",
@@ -343,7 +343,7 @@ async function fetchSeasonalAnimeFromBangumi(plugin, yearNum, seasonMonth = "10"
           headers: {
             "Content-Type": "application/json",
             Accept: "application/json",
-            "User-Agent": "curelove/obsidian-bangumi-manager (https://github.com/Curelove/bangumi-manager)"
+            "User-Agent": "curelove/obsidian-bangumi-manager (https://github.com/Curelove/Roxymi)"
           },
           body: JSON.stringify({
             keyword: "",

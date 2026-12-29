@@ -1,0 +1,20 @@
+{
+  "name": "bangumi-manager-desktop",
+  "version": "1.2.0-beta.1",
+  "private": true,
+  "author": "Curelove",
+  "description": "Bangumi Manager standalone desktop shell (Electron)",
+  "main": "electron-main.js",
+  "scripts": {
+    "start": "node launch.js",
+    "build-renderer": "node ../build.js --desktop",
+    "build-icon": "python -X utf8 scripts/generate-icon.py",
+    "package:win": "node scripts/package-win.js",
+    "package:msix-stage": "node scripts/package-msix-template.js"
+  },
+  "devDependencies": {
+    "electron": "^35.2.0",
+    "electron-builder": "^26.18.0",
+    "resedit": "^3.1.1"
+  }
+}

@@ -180,9 +180,10 @@ async function main() {
       viewSwitch: 128,
       linker: 92,
       sync: 118,
-      enter3DFull: 86,
-      enter3DCompact6: 82,
-      enter3DCompact7: 74,
+      // The live toolbar measures 收录, not the retired gallery trigger (62 px at Lv6; 28 px at Lv7).
+      addAnimeFull: 68,
+      addAnimeCompact6: 62,
+      addAnimeCompact7: 28,
       moreFull: 68,
       moreCompact: 32,
       moreCompact7: 30,
@@ -262,6 +263,13 @@ async function main() {
     const restoreLv = deskMod.computeTopbarPriorityLevel(req0 + 6, metricsWithPat, { prevLevel: 1, hysteresisPx: 6 });
     assert.strictEqual(restoreLv, 0, "must restore to level 0 once beyond hysteresis band");
 
+    // Verify exact transition widths independently of the fixed 390px/320px checks below.
+    const w6 = deskMod.calcTopbarRequiredWidth(6, metricsNoPat);
+    const w7 = deskMod.calcTopbarRequiredWidth(7, metricsNoPat);
+    assert.ok(w6 > 306 && w6 <= 366 && w7 <= 306);
+    for (const [width, expected] of [[w6, 6],[w6 - 1, 7],[w7, 7],[w7 - 1, 8]]) {
+      assert.strictEqual(deskMod.computeTopbarPriorityLevel(width, metricsNoPat, { isMobile: true }), expected);
+    }
     // Mobile mode stays compact single-row at 390px and 320px
     assert.strictEqual(deskMod.computeTopbarPriorityLevel(366, metricsNoPat, { isMobile: true }), 6);
     assert.strictEqual(deskMod.computeTopbarPriorityLevel(306, metricsNoPat, { isMobile: true }), 7);
@@ -301,8 +309,8 @@ async function main() {
           accessToken: "pat_scope_missing_123",
           autoPushOnEdit: true,
           pendingQueue: [
-            { subjectId: "1001", animeName: "番A", patch: { state: "在看" } },
-            { subjectId: "1002", animeName: "番B", patch: { state: "已看" } }
+            { ownerId: 93, subjectId: "1001", animeName: "番A", patch: { state: "在看" } },
+            { ownerId: 93, subjectId: "1002", animeName: "番B", patch: { state: "已看" } }
           ]
         }
       },
@@ -320,6 +328,12 @@ async function main() {
     assert.strictEqual(verRes.authFailure, true);
     assert.ok(verRes.error.includes("read:user"));
 
+    // A rejected verification cannot authorize later writes. Use a verified
+    // read:user fixture to exercise the independent write:collection failure.
+    const account = await syncSvc.verifyBangumiAccessToken(fakePlugin,"pat_scope_missing_123",{
+      requestFn:async()=>({status:200,json:{id:93,username:"mock"}})
+    });
+    assert.strictEqual(account.ok,true);
     const pushRes = await syncSvc.pushSubjectCollectionToBangumi(fakePlugin, { subjectId: "1001", state: "在看" }, { state: "在看" }, { requestFn: mock403 });
     assert.strictEqual(pushRes.ok, false);
     assert.strictEqual(pushRes.authFailure, true);
@@ -461,7 +475,10 @@ async function main() {
     assert.ok(hallsSrc.includes("桌面端曲目单默认自然折行"), "desktop voice liner rail must wrap cleanly at all widths");
 
     const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, "..", "manifest.json"), "utf8"));
-    assert.strictEqual(manifest.version, "1.1.2");
+    assert.strictEqual(manifest.version,require("../package.json").version);
+    assert.strictEqual(manifest.version,require("../desktop/package.json").version);
+    assert.strictEqual(manifest.id,"bangumi-manager");
+    assert.match(manifest.version,/^\d+\.\d+\.\d+(?:-beta\.\d+)?$/);
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed`);

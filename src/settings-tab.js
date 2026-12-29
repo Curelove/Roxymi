@@ -18,6 +18,7 @@ const {
   tryRequireNode,
   isDesktopNodeAvailable,
   isMobileEnv,
+  isStandaloneDesktop,
   pluginAssetExists,
   getPluginAssetResourceUrl,
   pickNativeFolderOnDesktop,
@@ -33,13 +34,6 @@ const bilibiliLiveService = require("./bilibili-live-service");
 const v07Core = require("./v07-core");
 const v07Themes = require("./v07-themes");
 const downloaderAdapters = require("./downloader-adapters");
-const {
-  STYLE_CATALOG,
-  checkAtelierHdPackStatus,
-  downloadAtelierHdPack,
-  removeAtelierHdPack,
-  preloadAtelierHdPrototypes
-} = require("./atelier-3d-pack-service");
 let _cachedSettingsCapsuleService = null;
 function getSettingsCapsuleService() {
   if (isMobileEnv()) return null;
@@ -47,6 +41,14 @@ function getSettingsCapsuleService() {
     _cachedSettingsCapsuleService = require("./game-floating-capsule-service");
   }
   return _cachedSettingsCapsuleService;
+}
+let _cachedSettingsOverlayForensicsService = null;
+function getSettingsOverlayForensicsService() {
+  if (isMobileEnv()) return null;
+  if (!_cachedSettingsOverlayForensicsService) {
+    _cachedSettingsOverlayForensicsService = require("./overlay-forensics-service");
+  }
+  return _cachedSettingsOverlayForensicsService;
 }
 let _cachedSettingsPlaytimeTrackerService = null;
 function getSettingsPlaytimeTrackerService() {
@@ -877,6 +879,8 @@ class PathMigrationStatusModal extends Modal {
 }
 
 const PRESET_RIBBON_ICONS = [
+  { id: "bangumi-tv-face", label: "蓝发小电视" },
+  { id: "bangumi-cel-frame", label: "透光原画框" },
   { id: "bangumi-archive-hall", label: "双翼档案册" },
   { id: "bangumi-tv-manager", label: "追番小电视" },
   { id: "book-open", label: "翻开书册" },
@@ -918,7 +922,7 @@ class RibbonIconPickerModal extends Modal {
     super(app);
     this.targetTitle = options.title || "侧边栏按钮";
     this.currentIcon = options.currentIcon || "";
-    this.defaultIcon = options.defaultIcon || "bangumi-archive-hall";
+    this.defaultIcon = options.defaultIcon || "bangumi-tv-face";
     this.onSelect = options.onSelect;
   }
 
@@ -976,7 +980,7 @@ class RibbonIconPickerModal extends Modal {
     });
 
     contentEl.createDiv({
-      text: "Obsidian 图标库检索",
+      text: isStandaloneDesktop() ? "内置图标库检索" : "Obsidian 图标库检索",
       cls: "bgm-icon-picker-section-label"
     });
 
@@ -990,7 +994,7 @@ class RibbonIconPickerModal extends Modal {
       try {
         const raw = typeof getIconIds === "function" ? getIconIds() : [];
         const list = Array.isArray(raw) ? raw.filter((id) => typeof id === "string" && id.trim()) : [];
-        return Array.from(new Set(["bangumi-archive-hall", "bangumi-tv-manager", ...list]));
+        return Array.from(new Set(["bangumi-tv-face","bangumi-cel-frame", "bangumi-archive-hall", "bangumi-tv-manager", ...list]));
       } catch (_) {
         return PRESET_RIBBON_ICONS.map((p) => p.id);
       }
@@ -1157,7 +1161,6 @@ module.exports = function createSettingsTabClass({
     ["漫猫", "comicat"],
     ["蜜柑", "mikan"],
     ["番剧档案馆", "档案馆", "dag"],
-    ["3d展厅", "原画展厅", "3d原画展厅"],
     ["netaba", "评分图"],
     ["bangumi", "bgm"],
     ["令牌", "pat", "token", "双向同步", "校书", "对账"],
@@ -1169,6 +1172,7 @@ module.exports = function createSettingsTabClass({
     ["pixiv", "p站"],
     ["ffmpeg", "转码"],
     ["侧边胶囊", "手札胶囊", "桌面侧边手札胶囊", "capsule"],
+    ["横条", "异常横条", "遮挡", "抓证", "诊断", "排查", "置顶浮窗", "forensics"],
     ["游戏时长", "游玩时长", "后台守卫", "离线记录", "开机自启", "playtime"],
     ["b站", "bilibili", "哔哩哔哩"],
     ["直播", "直播间", "开播"],
@@ -1227,8 +1231,12 @@ module.exports = function createSettingsTabClass({
     pftb: ["评分同步", "评分数据"],
     "旧版": ["兼容升级", "旧版"],
     "快照": ["markdown 番剧档案馆"],
-    "悬浮": ["桌面侧边手札胶囊", "侧边窄条", "看番侧边胶囊"],
-    "悬浮窗": ["桌面侧边手札胶囊", "侧边窄条", "看番侧边胶囊"],
+    "悬浮": ["桌面侧边手札胶囊", "侧边窄条", "看番侧边胶囊", "异常横条"],
+    "悬浮窗": ["桌面侧边手札胶囊", "侧边窄条", "看番侧边胶囊", "异常横条"],
+    "横条": ["异常横条", "抓证", "置顶浮窗", "看番侧边胶囊"],
+    "遮挡": ["异常横条", "抓证", "置顶浮窗", "看番侧边胶囊"],
+    "抓证": ["异常横条", "抓证", "置顶浮窗", "诊断"],
+    "诊断": ["异常横条", "抓证", "置顶浮窗"],
     "伴随": ["观片伴随", "看番侧边胶囊", "断点", "回溯", "动图"],
     "看番": ["观片伴随", "看番侧边胶囊", "断点", "看完判定", "动图"],
     "断点": ["观片伴随", "看番侧边胶囊", "续播断点"],
@@ -1261,11 +1269,15 @@ module.exports = function createSettingsTabClass({
     infuse: ["在线观看与云端媒体协同", "移动端默认串流播放器", "Infuse", "VLC"],
     nplayer: ["在线观看与云端媒体协同", "移动端默认串流播放器", "nPlayer", "VLC"],
     "在线": ["在线观看与云端媒体协同", "即点即看", "默认直跳偏好", "个人网址模板"],
+    "观看方式": ["在线观看与云端媒体协同", "默认直跳偏好", "个人网址模板"],
     "换源": ["在线观看与云端媒体协同", "默认直跳偏好", "个人网址模板"],
     "模板": ["在线观看与云端媒体协同", "个人网址模板"],
     "映射": ["在线观看与云端媒体协同", "官方放送源映射", "bangumi-data"],
     "云盘": ["在线观看与云端媒体协同", "OpenList", "WebDAV", "NAS"],
-    "串流": ["在线观看与云端媒体协同", "OpenList", "WebDAV", "Emby", "Jellyfin"]
+    "串流": ["在线观看与云端媒体协同", "OpenList", "WebDAV", "Emby", "Jellyfin"],
+    "冲突": ["双端同时运行时浮窗归属策略", "桌面侧边手札胶囊"],
+    "致谢": ["上游开源项目与灵感致谢", "帮助与反馈"],
+    "开源": ["上游开源项目与灵感致谢", "GitHub"]
   };
 
   // 按用户常见需求跨章汇总（不改动原始页面章节结构）
@@ -1311,12 +1323,12 @@ module.exports = function createSettingsTabClass({
     {
       key: "intent-appearance",
       label: "外观与洛琪希",
-      hint: "番剧档案馆外观主题、3D 装帧模型、洛琪希记录员、侧边栏入口与布局",
+      hint: "番剧档案馆外观主题、洛琪希记录员、侧边栏入口与布局",
       match: (rec) => {
         const n = rec.origNameText || "";
         return (
           rec.sectionTitle === "洛琪希与看板娘" ||
-          /番剧档案馆外观主题|三维精装模型|三维装帧模型|显示侧边栏|恢复番剧档案馆默认布局|追番 · |侧边窄条/.test(n)
+          /番剧档案馆外观主题|三维档案馆场景|显示侧边栏|恢复番剧档案馆默认布局|追番 · |侧边窄条/.test(n)
         );
       }
     },
@@ -1335,11 +1347,11 @@ module.exports = function createSettingsTabClass({
     {
       key: "intent-halls",
       label: "画册、游戏与直播",
-      hint: "画册 Pixiv 搜图、3D 展厅模型、游戏侧边手札胶囊、角色与音声目录及 B 站直播监测",
+      hint: "画册 Pixiv 搜图、游戏侧边手札胶囊、角色与音声目录及 B 站直播监测",
       match: (rec) => {
         const n = rec.origNameText || "";
         return (
-          rec.sectionTitle === "画册、3D、游戏与直播" ||
+          rec.sectionTitle === "画册、游戏与直播" ||
           /画册本地保存路径|游戏典藏笔记目录|游戏典藏封面目录|角色典藏|音声典藏/.test(n)
         );
       }
@@ -2508,6 +2520,7 @@ module.exports = function createSettingsTabClass({
   }
 
   addBaseFolderSetting(container) {
+    if (isStandaloneDesktop()) return;
     new Setting(container)
       .setName("启用传统动画库 (动画库.base) 自动生成")
       .setDesc(
@@ -2575,8 +2588,8 @@ module.exports = function createSettingsTabClass({
         if (localUrl) urls.push(localUrl);
       }
     } catch (_) {}
-    urls.push(`https://cdn.jsdelivr.net/gh/Curelove/bangumi-manager@main/assets/guide/${encodeURIComponent(cleanName)}`);
-    urls.push(`https://raw.githubusercontent.com/Curelove/bangumi-manager/main/assets/guide/${encodeURIComponent(cleanName)}`);
+    urls.push(`https://cdn.jsdelivr.net/gh/Curelove/Roxymi@main/assets/guide/${encodeURIComponent(cleanName)}`);
+    urls.push(`https://raw.githubusercontent.com/Curelove/Roxymi/main/assets/guide/${encodeURIComponent(cleanName)}`);
     return urls;
   }
 
@@ -2788,6 +2801,7 @@ module.exports = function createSettingsTabClass({
   }
 
   addRibbonButtonSetting(container, options) {
+    if (isStandaloneDesktop()) return;
     const {
       name,
       desc,
@@ -2897,153 +2911,10 @@ module.exports = function createSettingsTabClass({
     return hdStatus;
   }
 
-  addAtelier3DPackSettings(container, packFirst = false) {
-    const syncOpen3DSpaces = async () => {
-      try {
-        const leaves =
-          this.app?.workspace?.getLeavesOfType?.("bangumi-score-dashboard-view") ||
-          this.app?.workspace?.getLeavesOfType?.("bangumi-score-dashboard") ||
-          [];
-        for (const lf of leaves) {
-          const sp = lf?.view?.space3DInstance;
-          if (sp && typeof sp.rebuildAllFolioModels === "function") {
-            // eslint-disable-next-line no-await-in-loop
-            await sp.rebuildAllFolioModels();
-          }
-        }
-      } catch (_) {}
-    };
-
-    let styleDropdownRef = null;
-    let dlPackBtnRef = null;
-    let rmPackBtnRef = null;
-    let packSettingRef = null;
-
-    const renderPackRow = () => {
-      const packSetting = new Setting(container)
-        .setName("三维精装模型与 PBR 材质扩展包")
-        .setDesc("正在检测本地精装模型扩展包安装状态…");
-      packSettingRef = packSetting;
-
-      packSetting.addButton((button) => {
-        dlPackBtnRef = button;
-        button
-          .setButtonText("一键下载精装扩展包 (约 428 KB)")
-          .setCta()
-          .onClick(async () => {
-            button.setDisabled(true);
-            button.setButtonText("正在下载...");
-            try {
-              const st = await downloadAtelierHdPack(this.plugin, {
-                onProgress: ({ step, total }) => {
-                  button.setButtonText(`下载中 (${step}/${total})...`);
-                }
-              });
-              if (st.installed) {
-                if (this.plugin.settings.atelier3DModelStyle === "standard") {
-                  this.plugin.settings.atelier3DModelStyle = "hd_cel_folio";
-                  await this.plugin.saveSettings();
-                }
-                await syncOpen3DSpaces();
-                this.display();
-              }
-            } catch (err) {
-              new Notice(`下载三维精装扩展包失败：${err?.message || err}`, 6000);
-              button.setDisabled(false);
-              button.setButtonText("重试下载精装扩展包");
-            }
-          });
-      });
-
-      packSetting.addButton((button) => {
-        rmPackBtnRef = button;
-        button.setButtonText("清理扩展包").onClick(async () => {
-          button.setDisabled(true);
-          try {
-            await removeAtelierHdPack(this.plugin);
-            if (this.plugin.settings.atelier3DModelStyle !== "standard") {
-              this.plugin.settings.atelier3DModelStyle = "standard";
-              await this.plugin.saveSettings();
-            }
-            await syncOpen3DSpaces();
-            this.display();
-          } catch (err) {
-            new Notice(`清理扩展包失败：${err?.message || err}`, 4500);
-            button.setDisabled(false);
-          }
-        });
-      });
-    };
-
-    const renderStyleRow = () => {
-      const styleSetting = new Setting(container)
-        .setName("三维装帧模型风格切换")
-        .setDesc(
-          "切换 3D 原画展厅中每部动画的实体装帧外观。内置「标准轻量原画夹」零额外体积；安装精装扩展包后可切换为「赛璐珞原画装裱夹」或「典藏精装 BD 礼盒」。"
-        );
-
-      styleSetting.addDropdown((dropdown) => {
-        styleDropdownRef = dropdown;
-        STYLE_CATALOG.forEach((st) => {
-          dropdown.addOption(st.id, st.label);
-        });
-        const curStyle = ["standard", "hd_cel_folio", "hd_collector_box"].includes(
-          this.plugin.settings.atelier3DModelStyle
-        )
-          ? this.plugin.settings.atelier3DModelStyle
-          : "standard";
-        dropdown.setValue(curStyle);
-        dropdown.onChange(async (value) => {
-          if (value !== "standard") {
-            const st = await checkAtelierHdPackStatus(this.plugin);
-            if (!st.installed) {
-              new Notice("请先点击「一键下载精装扩展包」，安装完成后即可切换精装模型。", 4500);
-              dropdown.setValue("standard");
-              return;
-            }
-            await preloadAtelierHdPrototypes(this.plugin);
-          }
-          this.plugin.settings.atelier3DModelStyle = value;
-          await this.plugin.saveSettings();
-          await syncOpen3DSpaces();
-        });
-      });
-    };
-
-    if (packFirst) {
-      renderPackRow();
-      renderStyleRow();
-    } else {
-      renderStyleRow();
-      renderPackRow();
-    }
-
-    checkAtelierHdPackStatus(this.plugin)
-      .then((st) => {
-        if (!packSettingRef?.descEl?.isConnected) return;
-        if (st.installed) {
-          packSettingRef.setDesc(
-            `当前状态：✓ 已安装双风格精装模型扩展包（共 ${st.sizeLabel}，含「赛璐珞原画装裱夹」与「典藏精装 BD 礼盒」两套 GLB 模型及棉纸/亚麻/拉丝金属法线贴图）。支持在此处或 3D 原画展厅右上角「◷ 空间设置」内实时切换。`
-          );
-          if (dlPackBtnRef) dlPackBtnRef.setButtonText("重新校验 / 更新扩展包");
-          if (rmPackBtnRef) rmPackBtnRef.buttonEl.style.display = "";
-        } else {
-          packSettingRef.setDesc(
-            `当前状态：尚未安装精装模型扩展包（当前使用内置「标准轻量原画夹」）。点击右侧按钮可按需一键下载双风格精装扩展包（仅 ${st.sizeLabel}，不增加插件主包体积）。`
-          );
-          if (rmPackBtnRef) rmPackBtnRef.buttonEl.style.display = "none";
-          if (styleDropdownRef && this.plugin.settings.atelier3DModelStyle !== "standard") {
-            styleDropdownRef.setValue("standard");
-          }
-        }
-      })
-      .catch(() => {});
-  }
-
   displayLazyMode(container) {
     this.addIntroDescription(
       container,
-      "欢迎使用 Bangumi 追番管理器。以下按开馆顺序整理了从导入作品、确认保存目录到解锁完整视觉体验的五个步骤，跟着顺序操作即可快速建立您的专属追番档案馆。切换使用模式只改变设置页展示内容，不会修改任何已有数据。"
+      "欢迎使用 洛琪米。以下按开馆顺序整理了从导入作品、确认保存目录到解锁完整视觉体验的五个步骤，跟着顺序操作即可快速建立您的专属追番档案馆。切换使用模式只改变设置页展示内容，不会修改任何已有数据。"
     );
 
     new Setting(container)
@@ -3174,63 +3045,53 @@ module.exports = function createSettingsTabClass({
 
     this.addLegacyNoteUpgradeSetting(container);
 
-    // 三、侧边栏按钮
-    container.createEl("h3", {
-      text: "三、侧边栏按钮"
-    });
+    if (!isStandaloneDesktop()) {
+      // 三、侧边栏按钮
+      container.createEl("h3", {
+        text: "三、侧边栏按钮"
+      });
 
-    this.addRibbonButtonSetting(container, {
-      name: "显示侧边栏「打开番剧档案馆」按钮",
-      desc: "在 Obsidian 左侧功能栏常驻显示番剧档案馆入口，点击左侧图标可直接更换样式。",
-      toggleKey: "showDashboardRibbon",
-      iconKey: "dashboardRibbonIcon",
-      defaultIcon: this.plugin.defaultDashboardRibbonIcon || "bangumi-archive-hall",
-      refreshFn: () => this.plugin.refreshDashboardRibbon()
-    });
+      this.addRibbonButtonSetting(container, {
+        name: "显示侧边栏「打开番剧档案馆」按钮",
+        desc: "在 Obsidian 左侧功能栏常驻显示番剧档案馆入口，点击左侧图标可直接更换样式。",
+        toggleKey: "showDashboardRibbon",
+        iconKey: "dashboardRibbonIcon",
+        defaultIcon: this.plugin.defaultDashboardRibbonIcon || "bangumi-tv-face",
+        refreshFn: () => this.plugin.refreshDashboardRibbon()
+      });
 
-    this.addRibbonButtonSetting(container, {
-      name: "显示侧边栏「Bangumi 追番管理器」按钮",
-      desc: "在 Obsidian 左侧功能栏常驻显示追番管理快捷面板入口，点击左侧图标可直接更换样式。",
-      toggleKey: "showManagerRibbon",
-      iconKey: "managerRibbonIcon",
-      defaultIcon: this.plugin.defaultManagerRibbonIcon || "bangumi-tv-manager",
-      refreshFn: () => this.plugin.refreshManagerRibbon()
-    });
+      this.addRibbonButtonSetting(container, {
+        name: "显示侧边栏「洛琪米」按钮",
+        desc: "在 Obsidian 左侧功能栏常驻显示追番管理快捷面板入口，点击左侧图标可直接更换样式。",
+        toggleKey: "showManagerRibbon",
+        iconKey: "managerRibbonIcon",
+        defaultIcon: this.plugin.defaultManagerRibbonIcon || "bangumi-tv-manager",
+        refreshFn: () => this.plugin.refreshManagerRibbon()
+      });
+    }
 
     // 四、下载扩展包
     container.createEl("h3", {
-      text: "四、下载扩展包"
+      text: "四、下载伴读立绘（可选）"
     });
     this.addStepGuideNote(
       container,
-      "为了保持插件主程序轻巧秒开，高清透明伴读立绘与三维精雕 PBR 装帧模型采用按需扩展包设计。建议在此一键下载两款扩展包，解锁番剧档案馆与 3D 原画展厅的完整视觉表现。"
+      "如果希望使用高清透明伴读立绘，可以按需下载扩展包。跳过这一步也能正常使用档案馆。"
     );
 
     this.addRoxyHdPackSetting(container);
-    this.addAtelier3DPackSettings(container, true);
-
-    this.addGuideDemoDrawer(container, {
-      title: "三维精装模型风格切换与空间设置",
-      items: [
-        {
-          fileName: "guide-3d-styles.gif",
-          caption: "在标准原画夹、赛璐珞原画装裱夹与典藏精装 BD 礼盒三种实体装帧之间实时切换。"
-        }
-      ]
-    });
-
     // 五、进入番剧档案馆
     container.createEl("h3", {
       text: "五、进入番剧档案馆"
     });
     this.addStepGuideNote(
       container,
-      "一切准备就绪！番剧档案馆整合了六大典藏展区（追番、全部番剧、角色典藏、画册典藏、音声典藏与游戏典藏）与历年收藏书架，并内置「3D 原画展厅」（支持高分精选四柱策展，以及状态与收藏轨下的「开架回廊 / 折屏展架」双视图与立式导视牌）。即使尚未导入笔记，也可在馆内开启示例馆藏先行体验。"
+      "档案馆里可以追番，也可以按年份翻看收藏，管理角色、画册、音声与游戏。尚未导入笔记时，可先试用示例预览。"
     );
 
     new Setting(container)
       .setName("打开番剧档案馆")
-      .setDesc("立即进入番剧档案馆主界面，顶栏可随时点击「3D 展厅」在档案馆与 3D 原画展厅之间无缝切换。")
+      .setDesc("进入档案馆，查看追番进度与收藏。选片后也可在「观看方式」中用作品名搜索 B 站。")
       .addButton((button) => {
         button
           .setButtonText("立即打开番剧档案馆")
@@ -3240,6 +3101,9 @@ module.exports = function createSettingsTabClass({
           });
       });
 
+    this.addDesktopWindowThemeSetting(container);
+    this.addReadingSceneSetting(container);
+
     if (!isMobile) {
       this.addAnimeCompanionSettings(container, true);
       this.addGamePlaytimeTrackerSettings(container, true);
@@ -3247,28 +3111,17 @@ module.exports = function createSettingsTabClass({
     }
     this.addNasBridgeSettings(container, false);
 
-    const demoGuideItems = [
-      {
-        fileName: "guide-archive-hall.gif",
-        caption: "番剧档案馆与 3D 原画展厅一键切换，抽起实体档案夹查看详情与笔记纸页。"
-      },
-      {
-        fileName: "guide-3d-subview.gif",
-        caption: "三维「状态与收藏轨」常驻立式分栏导视牌，支持在「开架回廊」与「折屏展架」双视图间自由切换。"
-      }
-    ];
+    const demoGuideItems = [];
     if (!isMobile) {
       demoGuideItems.push({
         fileName: "guide-game-capsule.gif",
         caption: "启动已收录游戏后手札面板自动收拢至屏幕旁侧化作半透明窄条，全屏游戏内移近边缘即可展开记录并实时同步。"
       });
+      this.addGuideDemoDrawer(container, {
+        title: "游戏侧边手札实机导览",
+        items: demoGuideItems
+      });
     }
-    this.addGuideDemoDrawer(container, {
-      title: isMobile
-        ? "番剧档案馆与 3D 原画展厅实机导览"
-        : "番剧档案馆、3D 原画展厅与游戏侧边手札实机导览",
-      items: demoGuideItems
-    });
 
     // 底部：专业模式进阶引导卡
     const proCard = container.createDiv({ cls: "bgm-pro-upgrade-card" });
@@ -3303,7 +3156,7 @@ module.exports = function createSettingsTabClass({
       container,
       isMobile
         ? "专业模式展示移动端可用的完整设置。桌面端专属配置（本地播放器、qBittorrent、FFmpeg、桌面侧边游戏手札胶囊）已自动隐藏，电脑端原有路径会被安全保留。"
-        : "专业模式展示完整设置。路径、评分监测、番剧档案馆（含 3D 原画展厅）、季度视图、笔记显示、Netaba 和全部管理操作均可在这里调整。切换模式只改变展示，不会修改已有配置。"
+        : "专业模式展示完整设置。路径、评分监测、番剧档案馆、季度视图、笔记显示、Netaba 和全部管理操作均可在这里调整。切换模式只改变展示，不会修改已有配置。"
     );
 
     new Setting(container)
@@ -3440,7 +3293,7 @@ module.exports = function createSettingsTabClass({
     this.addRoxyMascotSettings(container);
 
     container.createEl("h3", {
-      text: "画册、3D、游戏与直播"
+      text: "画册、游戏与直播"
     });
     this.addHallsAndLiveSettings(container);
 
@@ -3454,8 +3307,8 @@ module.exports = function createSettingsTabClass({
     }
 
     this.addRibbonButtonSetting(container, {
-      name: "显示侧边栏「Bangumi 追番管理器」按钮",
-      desc: "开启后，在 Obsidian 左侧功能栏显示「Bangumi 追番管理器」快捷管理面板按钮（点击左侧图标可更换样式）。",
+      name: "显示侧边栏「洛琪米」按钮",
+      desc: "开启后，在 Obsidian 左侧功能栏显示「洛琪米」快捷管理面板按钮（点击左侧图标可更换样式）。",
       toggleKey: "showManagerRibbon",
       iconKey: "managerRibbonIcon",
       defaultIcon: this.plugin.defaultManagerRibbonIcon || "bangumi-tv-manager",
@@ -3481,7 +3334,7 @@ module.exports = function createSettingsTabClass({
     const brandWrap = topRow.createDiv("bgm-settings-hud-brand");
     brandWrap.createEl("h2", {
       cls: "bgm-settings-hud-title",
-      text: "Bangumi 追番管理器"
+      text: "洛琪米"
     });
     brandWrap.createSpan({
       cls: "bgm-settings-hud-mode-badge",
@@ -4264,7 +4117,7 @@ module.exports = function createSettingsTabClass({
         desc: "开启后，在 Obsidian 左侧功能栏显示「打开番剧档案馆」入口按钮（点击左侧图标可更换样式）。",
         toggleKey: "showDashboardRibbon",
         iconKey: "dashboardRibbonIcon",
-        defaultIcon: this.plugin.defaultDashboardRibbonIcon || "bangumi-archive-hall",
+        defaultIcon: this.plugin.defaultDashboardRibbonIcon || "bangumi-tv-face",
         refreshFn: () => this.plugin.refreshDashboardRibbon()
       });
       this.addReviewAndPlayerSettings(container, compact);
@@ -4325,8 +4178,6 @@ module.exports = function createSettingsTabClass({
         });
       });
 
-    this.addScoreSectionTitle(container, "3D 原画展厅与精装模型扩展包");
-    this.addAtelier3DPackSettings(container, false);
 
     if (!isMobileEnv()) {
       this.addScoreSectionTitle(container, "游戏典藏 · 游玩时长与离线后台守卫");
@@ -4529,28 +4380,9 @@ module.exports = function createSettingsTabClass({
     }
 
     new Setting(container)
-      .setName("启用三维馆藏记录员（Q 版洛琪希手办框）")
-      .setDesc(
-        "在 3D 原画展厅左上角边缘显示校准后的 8 态 Q 版洛琪希手办框。不遮挡 3D 封套与详情面板，对档案抽出、归位、笔记纸页、高分策展切换、空轨道等事件作出动态反馈。"
-      )
-      .addToggle((toggle) => {
-        toggle.setValue(
-          this.plugin.settings.enableRoxy3DMascot !== false
-        );
-
-        toggle.onChange(async (value) => {
-          this.plugin.settings.enableRoxy3DMascot = value;
-          if (value && this.plugin._roxyCoordinator) {
-            this.plugin._roxyCoordinator.sessionHidden3D = false;
-          }
-          await this.saveAndRefreshDashboard();
-        });
-      });
-
-    new Setting(container)
       .setName("馆藏记录员底部控制条仅在点击形象后展开")
       .setDesc(
-        "开启后，2D 与 3D 洛琪希下方的迷你控制条（静默 / 收纳 / 隐藏等按钮）平时保持自动收起，仅在点击洛琪希弹出气泡时同步展开；也可直接在底栏点击「点立绘展栏 / 固定底栏」随时切换。"
+        "开启后，洛琪希下方的迷你控制条（静默 / 收纳 / 隐藏等按钮）平时保持自动收起，仅在点击洛琪希弹出气泡时同步展开；也可直接在底栏点击「点立绘展栏 / 固定底栏」随时切换。"
       )
       .addToggle((toggle) => {
         toggle.setValue(
@@ -4785,7 +4617,9 @@ module.exports = function createSettingsTabClass({
       .setDesc(
         isMobile
           ? "在番剧档案馆「追番」、封面视图与列表视图中显示「下载」按钮，支持在手机端检索剧集磁力链接、一键复制磁力或直接唤起手机下载 App（迅雷 / 夸克 / 115 / Flud 等）。"
-          : "在番剧档案馆「追番」、封面视图与列表视图中显示「下载 / 自动追更」按钮，支持在 Obsidian 内直接选择发布源、核验每集唯一 RSS 并启动下载。"
+          : isStandaloneDesktop()
+            ? "在番剧档案馆「追番」、封面视图与列表视图中显示「下载 / 自动追更」按钮，支持直接在应用内选择发布源、核验每集唯一 RSS 并启动下载。"
+            : "在番剧档案馆「追番」、封面视图与列表视图中显示「下载 / 自动追更」按钮，支持在 Obsidian 内直接选择发布源、核验每集唯一 RSS 并启动下载。"
       )
       .addToggle((toggle) => {
         toggle.setValue(this.plugin.settings.enableDownloadAssistant !== false);
@@ -4844,13 +4678,13 @@ module.exports = function createSettingsTabClass({
         .setDesc(
           isMobile
             ? "选择手机端点击下载时的默认动作：复制净化磁力（通用网盘/下载 App），或通过局域网 WebUI / RPC 直投至电脑端。"
-            : "选择默认的下载工具档位：第一档（qBittorrent / Motrix / Aria2）自动建目录直存并支持自动追更；第二档（比特彗星 / 迅雷 / FDM）唤起客户端并自动复制番剧路径；第三档复制纯净磁力。单部番剧可在下载弹窗内独立覆写。"
+            : "下载由外部工具完成。直连模式支持指定目录和自动追更。使用迅雷等工具时会复制保存路径，也可只复制磁力链接。每部番剧可以单独选择。"
         )
         .addDropdown((dd) => {
           if (isMobile) {
             dd.addOptions({
               magnet_copy: "网盘离线 / 纯净磁力复制（移动端推荐）",
-              aria2_rpc: "Motrix / Aria2（局域网 RPC 直连）",
+              aria2_rpc: "FluxDown / Motrix / Aria2（局域网直连）",
               qb_webui: "qBittorrent WebUI（局域网直连）"
             });
           } else {
@@ -4858,7 +4692,7 @@ module.exports = function createSettingsTabClass({
               auto: "自动探测推荐（优先本机直连下载器）",
               qb_cli: "qBittorrent · 本地程序（直连落盘 + 自动追更）",
               qb_webui: "qBittorrent WebUI（HTTP API 直连落盘 + 自动追更）",
-              aria2_rpc: "Motrix / Aria2（JSON-RPC 直连落盘 + 自动追更）",
+              aria2_rpc: "FluxDown / Motrix / Aria2（直连和自动追更）",
               bitcomet: "比特彗星 BitComet（唤起客户端 + 自动复制路径）",
               thunder: "迅雷（唤起客户端 + 自动复制路径）",
               fdm: "FDM（唤起客户端 + 自动复制路径）",
@@ -4878,6 +4712,7 @@ module.exports = function createSettingsTabClass({
       const selectedDownloaderId = String(this.plugin.settings.defaultDownloaderId || (isMobile ? "magnet_copy" : "auto"));
 
       if (selectedDownloaderId === "qb_webui") {
+        let userField, passwordField;
         new Setting(container)
           .setName("qBittorrent WebUI 地址")
           .setDesc("填写本机或局域网 qBittorrent 的 WebUI 地址（默认 http://127.0.0.1:8080；回环地址自动直连不走代理）。")
@@ -4886,7 +4721,14 @@ module.exports = function createSettingsTabClass({
             text.inputEl.style.minWidth = "224px";
             text.setValue(String(this.plugin.settings.qbWebUiUrl || "http://127.0.0.1:8080"));
             text.onChange(async (val) => {
-              this.plugin.settings.qbWebUiUrl = val.trim() || "http://127.0.0.1:8080";
+              const next = val.trim() || "http://127.0.0.1:8080";
+              if (next !== downloaderAdapters.getEffectiveQbWebUiUrl(this.plugin)) {
+                this.plugin.settings.qbWebUiUsername = this.plugin.settings.qbWebUiPassword = "";
+                if (userField) userField.value = "";
+                if (passwordField) passwordField.value = "";
+                downloaderAdapters.resetQbWebUiProbeCache();
+              }
+              this.plugin.settings.qbWebUiUrl = next;
               await this.plugin.saveSettings();
             });
           })
@@ -4903,9 +4745,10 @@ module.exports = function createSettingsTabClass({
 
         new Setting(container)
           .setName("qBittorrent WebUI 账号与密码（可选）")
-          .setDesc("若在 qBittorrent 中勾选了「对本地主机客户端跳过身份验证」，两项均可留空。")
+          .setDesc("按下载器设置填写。更改 WebUI 地址会清空原账号和密码。")
           .addText((text) => {
             text.setPlaceholder("用户名（可选）");
+            userField = text.inputEl;
             text.setValue(String(this.plugin.settings.qbWebUiUsername || ""));
             text.onChange(async (val) => {
               this.plugin.settings.qbWebUiUsername = val.trim();
@@ -4915,6 +4758,7 @@ module.exports = function createSettingsTabClass({
           .addText((text) => {
             text.setPlaceholder("密码（可选）");
             text.inputEl.type = "password";
+            passwordField = text.inputEl;
             text.setValue(String(this.plugin.settings.qbWebUiPassword || ""));
             text.onChange(async (val) => {
               this.plugin.settings.qbWebUiPassword = val;
@@ -4924,23 +4768,26 @@ module.exports = function createSettingsTabClass({
       }
 
       if (selectedDownloaderId === "aria2_rpc") {
+        let secretField, presetField;
+        const selectConnection = (next, preset) => {
+          if (next !== downloaderAdapters.getEffectiveAria2RpcUrl(this.plugin)) {
+            this.plugin.settings.aria2RpcSecret = "";
+            if (secretField) secretField.value = "";
+          }
+          this.plugin.settings.aria2RpcUrl = next;
+          this.plugin.settings.aria2RpcPreset = preset;
+        };
         new Setting(container)
-          .setName("Aria2 / Motrix 端口预设")
-          .setDesc("一键切换 Motrix 默认端口 (16800) 或标准 Aria2 端口 (6800)，也可选择自定义接口地址。")
+          .setName("下载器预设")
+          .setDesc(isMobile ? "请选择自定义地址，填写下载器所在设备的接口地址。" :
+            "FluxDown 用户请在下载器的「设置 → API 服务」中开启 aria2 RPC 兼容。切换地址会清空原密钥。")
           .addDropdown((dd) => {
-            dd.addOptions({
-              motrix: "Motrix（http://127.0.0.1:16800/jsonrpc）",
-              aria2: "Aria2（http://127.0.0.1:6800/jsonrpc）",
-              custom: "自定义 JSON-RPC 地址"
-            });
+            presetField = dd;
+            dd.addOptions(Object.fromEntries(Object.values(downloaderAdapters.ARIA2_PRESETS).map(p => [p.id, p.label])));
             dd.setValue(String(this.plugin.settings.aria2RpcPreset || "motrix"));
             dd.onChange(async (val) => {
-              this.plugin.settings.aria2RpcPreset = val;
-              if (val === "motrix") {
-                this.plugin.settings.aria2RpcUrl = downloaderAdapters.ARIA2_PRESETS.motrix.url;
-              } else if (val === "aria2") {
-                this.plugin.settings.aria2RpcUrl = downloaderAdapters.ARIA2_PRESETS.aria2.url;
-              }
+              const next = downloaderAdapters.ARIA2_PRESETS[val]?.url || downloaderAdapters.getEffectiveAria2RpcUrl(this.plugin);
+              selectConnection(next, val);
               await this.plugin.saveSettings();
               this.display();
             });
@@ -4954,7 +4801,10 @@ module.exports = function createSettingsTabClass({
             text.inputEl.style.minWidth = "236px";
             text.setValue(downloaderAdapters.getEffectiveAria2RpcUrl(this.plugin));
             text.onChange(async (val) => {
-              this.plugin.settings.aria2RpcUrl = val.trim();
+              const next = val.trim();
+              const preset = downloaderAdapters.rpcPresetForUrl(next);
+              selectConnection(next, preset);
+              presetField.setValue(preset);
               await this.plugin.saveSettings();
             });
           })
@@ -4971,10 +4821,11 @@ module.exports = function createSettingsTabClass({
 
         new Setting(container)
           .setName("RPC 密钥（可选）")
-          .setDesc("如果 Motrix 或 Aria2 设置了 RPC Secret，请填在这里（无需手写 token: 前缀）；未设密码请留空。")
+          .setDesc("填写 FluxDown 的访问令牌或其他下载器的 RPC 密钥，无需 token: 前缀。此项随插件设置保存。")
           .addText((text) => {
             text.setPlaceholder("留空表示无密钥");
             text.inputEl.type = "password";
+            secretField = text.inputEl;
             text.setValue(String(this.plugin.settings.aria2RpcSecret || ""));
             text.onChange(async (val) => {
               this.plugin.settings.aria2RpcSecret = val.trim();
@@ -5128,6 +4979,41 @@ module.exports = function createSettingsTabClass({
     }
   }
 
+  addReadingSceneSetting(container) {
+    if(!isMobileEnv()){
+      const key="reading08:"+String(this.plugin.app.vault.getName?.()||"local")+":environment";
+      let scene="light";
+      try{if(localStorage.getItem(key)==="room")scene="room"}catch(_){}
+      new Setting(container).setName("三维档案馆场景")
+        .setDesc("下次进入时使用。纯白展台可点背景切换焦点，书房保留原来的家具与灯光。")
+        .addDropdown(d=>d.addOption("light","纯白展台").addOption("room","书房").setValue(scene).onChange(v=>{
+          try{localStorage.setItem(key,v)}catch(_){new Notice("无法保存场景设置。")}
+        }));
+    }
+  }
+
+  addDesktopWindowThemeSetting(container) {
+    if (!isStandaloneDesktop()) return;
+    const desktopCtrl = globalThis.__BM_DESKTOP_CTRL__ || null;
+    const curMode = (desktopCtrl && desktopCtrl.themeMode) || "system";
+    new Setting(container)
+      .setName("窗口明暗色调")
+      .setDesc("控制独立桌面窗框、弹窗与「跟随系统明暗」外观下的深浅色调（夜间影院始终保持暗场）。")
+      .addDropdown((dd) => {
+        dd.addOptions({
+          system: "跟随系统（推荐）",
+          light: "浅色",
+          dark: "深色"
+        });
+        dd.setValue(curMode);
+        dd.onChange(async (value) => {
+          if (desktopCtrl && typeof desktopCtrl.setThemeMode === "function") {
+            await desktopCtrl.setThemeMode(value);
+          }
+        });
+      });
+  }
+
   addArchiveHallSettings(container) {
     this.addRibbonButtonSetting(container, {
       name: "显示侧边栏「打开番剧档案馆」按钮",
@@ -5141,7 +5027,7 @@ module.exports = function createSettingsTabClass({
     new Setting(container)
       .setName("打开番剧档案馆")
       .setDesc(
-        "在插件专属页面中打开番剧档案馆（含 3D 原画展厅），不受阅读模式和实时预览模式影响。"
+        "在插件专属页面中打开番剧档案馆，不受阅读模式和实时预览模式影响。"
       )
       .addButton((button) => {
         button.setButtonText("打开");
@@ -5167,9 +5053,15 @@ module.exports = function createSettingsTabClass({
 
     const v07Themes = require("./v07-themes.js");
     const v07Adapters = require("./v07-adapters.js");
+    this.addDesktopWindowThemeSetting(container);
+    this.addReadingSceneSetting(container);
     const appearanceSetting = new Setting(container)
       .setName("番剧档案馆外观主题")
-      .setDesc("支持跟随当前 Obsidian 主题、暖色纸本、封面柔光、夜间影院、洛琪希手记与晴空画集；每个外观均可独立开关动态效果（同样可在档案馆右上角「外观」按钮随时切换）。");
+      .setDesc(
+        isStandaloneDesktop()
+          ? "支持跟随系统明暗、暖色纸本、封面柔光、夜间影院、洛琪希手记与晴空画集；每个外观均可独立开关动态效果（同样可在档案馆右上角「外观」按钮随时切换）。"
+          : "支持跟随当前 Obsidian 主题、暖色纸本、封面柔光、夜间影院、洛琪希手记与晴空画集；每个外观均可独立开关动态效果（同样可在档案馆右上角「外观」按钮随时切换）。"
+      );
     const appearancePickerHost = container.createDiv("bm7-root bm7-settings-appearance-host");
     appearancePickerHost.style.marginBottom = "16px";
     v07Themes.renderAppearancePicker(appearancePickerHost, {
@@ -5393,7 +5285,7 @@ module.exports = function createSettingsTabClass({
     new Setting(container)
       .setName("综合评分排行榜默认显示数量")
       .setDesc(
-        "番剧档案馆与 Markdown 番剧档案馆中“综合评分排行榜”（我的评分 / 你在 BGM 上的评分 / BGM 评分）默认显示的动画数量。"
+        "番剧档案馆与 Markdown 番剧档案馆中“综合评分排行榜”（我的评分 / Bangumi 大众评分）默认显示的动画数量。"
       )
       .addText((text) => {
         text.setValue(
@@ -5774,29 +5666,9 @@ module.exports = function createSettingsTabClass({
     );
 
     new Setting(container)
-      .setName("显示你在 BGM 上的评分")
-      .setDesc(
-        "在动画笔记的属性区和正文中显示你在 Bangumi 网站上打出的个人评分。关闭后会从笔记隐藏该项，但不会影响 Bangumi 网站上的评分。"
-      )
-      .addToggle((toggle) => {
-        toggle.setValue(
-          this.plugin.settings.showBangumiUserScore !==
-          false
-        );
-
-        toggle.onChange(async (value) => {
-          this.plugin.settings.showBangumiUserScore =
-            value;
-
-          await this.plugin.saveSettings();
-          await this.plugin.refreshScoreFields();
-        });
-      });
-
-    new Setting(container)
       .setName("显示我的评分")
       .setDesc(
-        "在动画笔记的属性区和正文中显示可编辑的“我的评分”。它只由当前笔记中填写的内容决定，插件不会从 Bangumi 读取或覆盖；关闭后会隐藏，重新开启后恢复。"
+        "在动画笔记的信息表中显示我的评分。隐藏后仍保留笔记属性中的分数。"
       )
       .addToggle((toggle) => {
         toggle.setValue(
@@ -5872,7 +5744,7 @@ await this.saveAndSynchronizeNoteScores();
     new Setting(container)
       .setName("番剧档案馆优先展示的评分依据")
       .setDesc(
-        "控制追番封面、全部番剧卡片、列表评分列与 3D 展厅等单评分位默认显示的评分来源（默认 Bangumi；所选网站尚未同步时自动回退显示 Bangumi 评分）。多站对比详见番剧档案馆「评分对比」标签页。"
+        "控制追番封面、全部番剧卡片、列表评分列等单评分位默认显示的评分来源（默认 Bangumi；所选网站尚未同步时自动回退显示 Bangumi 评分）。多站对比详见番剧档案馆「评分对比」标签页。"
       )
       .addDropdown((dropdown) => {
         dropdown.addOptions({
@@ -5973,7 +5845,7 @@ await this.saveAndSynchronizeNoteScores();
     new Setting(container)
       .setName("自动更新评分与排名数据")
       .setDesc(
-        "开启后，插件会按下方间隔自动更新你在 BGM 上的评分、普通 BGM 评分，以及当前启用的精确评分和番剧档案馆排名。关闭后停止后台请求，手动更新仍可使用。"
+        "开启后，插件会按下方间隔自动更新账号中的个人评分、普通 BGM 评分，以及当前启用的精确评分和番剧档案馆排名。关闭后停止后台请求，手动更新仍可使用。"
       )
       .addToggle((toggle) => {
         toggle.setValue(
@@ -6017,7 +5889,7 @@ await this.saveAndSynchronizeNoteScores();
     new Setting(container)
       .setName("立即更新评分数据")
       .setDesc(
-        "读取普通 BGM 评分、你在 BGM 上的评分，以及当前启用的精确评分。同步过程中可以关闭窗口并让任务在后台继续。"
+        "读取普通 BGM 评分、账号中的个人评分，以及当前启用的精确评分。同步过程中可以关闭窗口并让任务在后台继续。"
       )
       .addButton((button) => {
         button.setButtonText("立即更新");
@@ -6122,7 +5994,9 @@ await this.saveAndSynchronizeNoteScores();
       });
     });
     new Setting(container).setName("\u542F\u52A8\u65F6\u81EA\u52A8\u68C0\u67E5").setDesc(
-      this.plugin.settings.mode === "lazy" ? "\u6253\u5F00 Obsidian \u540E\u81EA\u52A8\u68C0\u67E5\u4E00\u6B21\u3002" : "\u63D2\u4EF6\u52A0\u8F7D\u7EA6 5 \u79D2\u540E\u68C0\u67E5\u5168\u90E8\u76EE\u6807\u7B14\u8BB0\u3002"
+      this.plugin.settings.mode === "lazy"
+        ? (isStandaloneDesktop() ? "打开桌面端后自动检查一次。" : "\u6253\u5F00 Obsidian \u540E\u81EA\u52A8\u68C0\u67E5\u4E00\u6B21\u3002")
+        : "\u63D2\u4EF6\u52A0\u8F7D\u7EA6 5 \u79D2\u540E\u68C0\u67E5\u5168\u90E8\u76EE\u6807\u7B14\u8BB0\u3002"
     ).addToggle((toggle) => {
       toggle.setValue(
         this.plugin.settings.checkOnStartup
@@ -6166,18 +6040,25 @@ await this.saveAndSynchronizeNoteScores();
     const activeNames = Array.isArray(st.activeGames) && st.activeGames.length
       ? ` · 当前游玩中：${st.activeGames.map((g) => `《${g.title}》(${g.elapsedMinutes}m)`).join("、")}`
       : "";
+    const standalone = isStandaloneDesktop();
     if (!isWin) {
-      statusBox.textContent = `当前系统为非 Windows 桌面端：Obsidian 开启期间可自动追踪已绑定路径的游戏，关闭时会自动保存进行中的时长（独立离线后台守卫目前仅支持 Windows）。`;
+      statusBox.textContent = standalone
+        ? `当前系统为非 Windows 桌面端：应用开启期间可自动追踪已绑定路径的游戏，关闭时会自动保存进行中的时长（独立离线后台守卫目前仅支持 Windows）。`
+        : `当前系统为非 Windows 桌面端：Obsidian 开启期间可自动追踪已绑定路径的游戏，关闭时会自动保存进行中的时长（独立离线后台守卫目前仅支持 Windows）。`;
     } else if (st.running) {
       statusBox.textContent = `后台守卫运行中（PID ${st.pid} · 约 ${st.workingSetMB || 4} MB 内存 · 0 显存 · 监测 ${st.trackedGameCount} 款游戏 · 开机自启：${st.autoStartRegistered ? "已开启" : "未开启"}）${activeNames}`;
     } else {
-      statusBox.textContent = `后台守卫未运行（已识别 ${st.trackedGameCount} 款绑定了路径的游戏）。如需在关闭 Obsidian 期间也自动记录游戏时长，请开启下方「脱离 Obsidian 后台守卫」。`;
+      statusBox.textContent = standalone
+        ? `后台守卫未运行（已识别 ${st.trackedGameCount} 款绑定了路径的游戏）。如需在关闭桌面端期间也自动记录游戏时长，请开启下方「独立离线后台守卫」。`
+        : `后台守卫未运行（已识别 ${st.trackedGameCount} 款绑定了路径的游戏）。如需在关闭 Obsidian 期间也自动记录游戏时长，请开启下方「脱离 Obsidian 后台守卫」。`;
     }
 
     new Setting(container)
       .setName("自动记录桌面直接启动的游戏时长")
       .setDesc(
-        "与侧边手札胶囊相互独立：即使关闭侧边浮窗，只要 Obsidian 处于打开状态，从桌面快捷方式、Steam 或 WeGame 启动已收录游戏都会自动计时并支持同时追踪多款游戏。"
+        standalone
+          ? "与侧边手札胶囊相互独立：即使关闭侧边浮窗，只要桌面端处于打开状态，从桌面快捷方式、Steam 或 WeGame 启动已收录游戏都会自动计时并支持同时追踪多款游戏。"
+          : "与侧边手札胶囊相互独立：即使关闭侧边浮窗，只要 Obsidian 处于打开状态，从桌面快捷方式、Steam 或 WeGame 启动已收录游戏都会自动计时并支持同时追踪多款游戏。"
       )
       .addToggle((toggle) => {
         toggle.setValue(cfg.autoTrackExternalGames !== false);
@@ -6204,9 +6085,11 @@ await this.saveAndSynchronizeNoteScores();
 
     if (isWin) {
       new Setting(container)
-        .setName("脱离 Obsidian 后台守卫（关闭 Obsidian 也能记录）")
+        .setName(standalone ? "独立离线后台守卫（关闭桌面端也能记录）" : "脱离 Obsidian 后台守卫（关闭 Obsidian 也能记录）")
         .setDesc(
-          "公开版默认关闭。开启后将使用 Windows 内置 .NET 编译器在本地生成约 28 KB 的无窗口极轻守卫程序（0 显存、约 3–8 MB 内存、单实例互斥防残留），在关闭 Obsidian 期间照常记录游戏启停，并在重新打开 Obsidian 或切入游戏典藏时立即同步（含玩到一半实时接管）。"
+          standalone
+            ? "公开版默认关闭。开启后将使用 Windows 内置 .NET 编译器在本地生成约 28 KB 的无窗口极轻守卫程序（0 显存、约 3–8 MB 内存、单实例互斥防残留），在关闭桌面端期间照常记录游戏启停，并在重新打开桌面端或切入游戏典藏时立即同步（含玩到一半实时接管）。"
+            : "公开版默认关闭。开启后将使用 Windows 内置 .NET 编译器在本地生成约 28 KB 的无窗口极轻守卫程序（0 显存、约 3–8 MB 内存、单实例互斥防残留），在关闭 Obsidian 期间照常记录游戏启停，并在重新打开 Obsidian 或切入游戏典藏时立即同步（含玩到一半实时接管）。"
         )
         .addToggle((toggle) => {
           toggle.setValue(Boolean(cfg.backgroundWatcherEnabled || st.running));
@@ -6223,7 +6106,7 @@ await this.saveAndSynchronizeNoteScores();
                 await this.plugin.saveSettings();
                 new Notice(res.error || "启动后台守卫失败");
               } else {
-                new Notice("已开启脱离 Obsidian 的轻量游戏时长后台守卫（0 显存）");
+                new Notice(standalone ? "已开启轻量游戏时长离线后台守卫（0 显存）" : "已开启脱离 Obsidian 的轻量游戏时长后台守卫（0 显存）");
               }
             } else {
               await trackerSvc.stopBackgroundWatcher(this.plugin, {
@@ -6250,7 +6133,9 @@ await this.saveAndSynchronizeNoteScores();
         new Setting(container)
           .setName("随 Windows 开机自动启动后台守卫")
           .setDesc(
-            "仅写入当前用户的注册表启动项（HKCU\\...\\Run，无需管理员权限），确保重启电脑后即使尚未打开 Obsidian 也能完整记录游戏时长；关闭开关即刻移除启动项。"
+            standalone
+              ? "仅写入当前用户的注册表启动项（HKCU\\...\\Run，无需管理员权限），确保重启电脑后即使尚未打开桌面端也能完整记录游戏时长；关闭开关即刻移除启动项。"
+              : "仅写入当前用户的注册表启动项（HKCU\\...\\Run，无需管理员权限），确保重启电脑后即使尚未打开 Obsidian 也能完整记录游戏时长；关闭开关即刻移除启动项。"
           )
           .addToggle((toggle) => {
             toggle.setValue(Boolean(st.autoStartRegistered));
@@ -6372,7 +6257,9 @@ await this.saveAndSynchronizeNoteScores();
     new Setting(container)
       .setName("外部启动游戏时自动唤出侧边手札胶囊")
       .setDesc(
-        "开启后，即使不从 Obsidian 内点启动，直接在电脑桌面、Steam 或 WeGame 启动已收录游戏时，也会自动在屏幕边缘唤出侧边手札胶囊（游玩时长自动记录已在上方独立管理）。"
+        isStandaloneDesktop()
+          ? "开启后，即使不从应用内点启动，直接在电脑桌面、Steam 或 WeGame 启动已收录游戏时，也会自动在屏幕边缘唤出侧边手札胶囊（游玩时长自动记录已在上方独立管理）。"
+          : "开启后，即使不从 Obsidian 内点启动，直接在电脑桌面、Steam 或 WeGame 启动已收录游戏时，也会自动在屏幕边缘唤出侧边手札胶囊（游玩时长自动记录已在上方独立管理）。"
       )
       .addToggle((toggle) => {
         toggle.setValue(cfg.autoDetectExternalProcess !== false);
@@ -6489,6 +6376,46 @@ await this.saveAndSynchronizeNoteScores();
             await this.plugin.saveSettings();
           });
         });
+
+      const dualStatus =
+        typeof gameCapsuleService.inspectDualHostCapsuleStatus === "function"
+          ? gameCapsuleService.inspectDualHostCapsuleStatus(this.plugin)
+          : null;
+      const conflictInfo =
+        typeof gameCapsuleService.getCapsuleConflictState === "function"
+          ? gameCapsuleService.getCapsuleConflictState(this.plugin)
+          : null;
+
+      const dualSetting = new Setting(container)
+        .setName("双端同时运行时浮窗归属策略（Obsidian 插件 × 独立桌面端）")
+        .setDesc(
+          conflictInfo
+            ? `当前检测：${conflictInfo.summary}`
+            : dualStatus && dualStatus.otherActive
+            ? `实时检测到【${dualStatus.otherHostLabel}】正在显示侧边手札浮窗；自动按下方策略排他显示，防止双浮窗重叠抢焦点。`
+            : "同时打开独立桌面端与 Obsidian 插件版时，自动检测浮窗重叠冲突并仅保留一端显示，同时对游戏时长同步加跨进程锁防重复入账。"
+        )
+        .addDropdown((dd) => {
+          dd.addOptions({
+            desktop_first: "优先独立桌面端显示（推荐）",
+            obsidian_first: "优先 Obsidian 插件版显示",
+            manual: "先开先得（冲突时弹出提示手动切换）"
+          });
+          dd.setValue(cfg.dualHostPolicy || "desktop_first");
+          dd.onChange(async (value) => {
+            cfg.dualHostPolicy = value;
+            await this.plugin.saveSettings();
+          });
+        });
+
+      if (dualStatus && dualStatus.otherActive && typeof gameCapsuleService.forceTakeoverCapsuleOwnership === "function") {
+        dualSetting.addButton((btn) => {
+          btn.setButtonText("立即切换为本窗口接管").onClick(() => {
+            gameCapsuleService.forceTakeoverCapsuleOwnership(this.plugin);
+            this.display();
+          });
+        });
+      }
   }
 
   addAnimeCompanionSettings(container, compact = false, opts = {}) {
@@ -6525,6 +6452,42 @@ await this.saveAndSynchronizeNoteScores();
       masterSetting.addButton((btn) => {
         btn.setButtonText("预览看番侧边胶囊").onClick(async () => {
           await capsuleSvc.openAnimeCapsulePreview(this.plugin);
+        });
+      });
+    }
+
+    const forensicsSvc = getSettingsOverlayForensicsService();
+    if (forensicsSvc && isDesktopNodeAvailable()) {
+      const diagSetting = new Setting(container)
+        .setName("异常横条 / 置顶浮窗现场抓证与重置")
+        .setDesc(
+          "若看番或游玩时屏幕出现无法点击消除的纯色横条或异常置顶层，可一键抓取全屏置顶窗口 Z-Order、Win32/DWM 标志位、本端胶囊事件日志与现场裁切图（自动复制报告路径供发给本地 Agent），或立即强制重置浮窗。"
+        );
+      diagSetting.addButton((btn) => {
+        btn.setButtonText("立即抓证").onClick(async () => {
+          btn.setDisabled(true);
+          try {
+            await forensicsSvc.captureOverlayForensicsReport(this.plugin, { reason: "settings_immediate" });
+          } finally {
+            btn.setDisabled(false);
+          }
+        });
+      });
+      diagSetting.addButton((btn) => {
+        btn.setButtonText("3秒后抓证（切回播放器）").onClick(() => {
+          forensicsSvc.scheduleDelayedOverlayForensics(this.plugin, 3);
+        });
+      });
+      if (capsuleSvc && typeof capsuleSvc.forceResetCapsuleWindow === "function") {
+        diagSetting.addButton((btn) => {
+          btn.setButtonText("紧急重置浮窗").onClick(() => {
+            capsuleSvc.forceResetCapsuleWindow(this.plugin, { reason: "settings_emergency_reset" });
+          });
+        });
+      }
+      diagSetting.addButton((btn) => {
+        btn.setButtonText("打开报告目录").onClick(() => {
+          forensicsSvc.openOverlayForensicsFolder();
         });
       });
     }
@@ -6597,11 +6560,21 @@ await this.saveAndSynchronizeNoteScores();
         });
 
       // 弹弹play 官方本地远程访问 HTTP API（可选）
-      new Setting(container)
+      const dandanSetting = new Setting(container)
         .setName("开启弹弹play 远程访问秒级联动（可选）")
         .setDesc(
           "在弹弹play 客户端「设置 → 远程访问」勾选启用远程访问后开启此项，即可让弹弹play 同样获得秒级进度、断点记忆、展开自动暂停与回溯动图切片能力。"
         )
+        .addButton((btn) => {
+          btn.setButtonText("弹弹play 官网 ↗").onClick(() => {
+            openExternalUrlInSystemBrowser("https://www.dandanplay.com/");
+          });
+        })
+        .addButton((btn) => {
+          btn.setButtonText("全部联动工具…").onClick(() => {
+            this.plugin?.openCompanionToolsModal?.({ initialGroup: "players" });
+          });
+        })
         .addToggle((toggle) => {
           toggle.setValue(cfg.dandanplayApiEnabled === true).onChange(async (value) => {
             const live = companionCore.ensureAnimeCompanionSettings(this.plugin);
@@ -6611,6 +6584,7 @@ await this.saveAndSynchronizeNoteScores();
             this.display();
           });
         });
+      void dandanSetting;
 
       if (cfg.dandanplayApiEnabled) {
         const ddUrlSetting = new Setting(container)
@@ -6659,7 +6633,9 @@ await this.saveAndSynchronizeNoteScores();
       new Setting(container)
         .setName("手札动态片段回溯格式（FFmpeg · 不截暂停帧）")
         .setDesc(
-          "在看番侧边手札内一键从本地原片回溯切取当前秒之前的动态片段，播放期间零录屏卡顿。推荐动态 WebP（画质高、体积仅 GIF 的约 1/6，Obsidian 原生流畅动播）。"
+          isStandaloneDesktop()
+            ? "在看番侧边手札内一键从本地原片回溯切取当前秒之前的动态片段，播放期间零录屏卡顿。推荐动态 WebP（画质高、体积仅 GIF 的约 1/6，笔记抽屉内流畅动播）。"
+            : "在看番侧边手札内一键从本地原片回溯切取当前秒之前的动态片段，播放期间零录屏卡顿。推荐动态 WebP（画质高、体积仅 GIF 的约 1/6，Obsidian 原生流畅动播）。"
         )
         .addDropdown((dd) => {
           dd.addOptions({
@@ -6845,14 +6821,17 @@ await this.saveAndSynchronizeNoteScores();
       });
     }
 
+    const storage = syncSvc.credentialStatus(this.plugin);
+    const verifyLabel = storage.legacy ? "验证并迁移" : "验证令牌";
     const verifiedLabel =
-      cfg.verifiedUser && cfg.accessToken
+      syncSvc.hasConfiguredBangumiToken(this.plugin)
         ? `已连接身份：${cfg.verifiedUser.nickname || cfg.verifiedUser.username} (@${cfg.verifiedUser.username})`
-        : "未填写个人令牌时，原有纯用户 ID 导入与评分同步保持原样运行，不会产生任何打扰。";
+        : cfg.accessToken ? "请核对用户 ID 和令牌。验证通过前已暂停写回。"
+        : "留空时仍可通过用户 ID 导入和读取评分。";
 
     const tokenSetting = new Setting(container)
       .setName("Bangumi 个人令牌（PAT · 可选）")
-      .setDesc(verifiedLabel);
+      .setDesc((storage.legacy ? "" : verifiedLabel + " ") + storage.note);
     tokenSetting.settingEl.dataset.bgmSettingAnchor = "bangumi-sync";
 
     let tokenInputEl = null;
@@ -6860,58 +6839,55 @@ await this.saveAndSynchronizeNoteScores();
       tokenInputEl = text.inputEl;
       text.inputEl.type = "password";
       text.inputEl.autocomplete = "off";
-      text.setPlaceholder("可选：粘贴 Bangumi Access Token");
-      text.setValue(cfg.accessToken || "");
-      text.onChange(async (value) => {
-        const clean =
-          typeof syncSvc.sanitizeBangumiTokenInput === "function"
-            ? syncSvc.sanitizeBangumiTokenInput(value)
-            : String(value || "").trim();
-        cfg.accessToken = clean;
-        if (!clean) cfg.verifiedUser = null;
-        await this.plugin.saveSettings();
-      });
+      text.setPlaceholder(storage.legacy ? "留空使用旧令牌" : cfg.accessToken ? "留空可重新验证当前令牌" : "粘贴个人令牌，验证通过后保存");
+      text.inputEl.spellcheck = false;
     });
 
-    tokenSetting.addButton((btn) => {
-      let visible = false;
-      btn.setButtonText("显示").onClick(() => {
-        visible = !visible;
-        if (tokenInputEl) tokenInputEl.type = visible ? "text" : "password";
-        btn.setButtonText(visible ? "隐藏" : "显示");
+    if (storage.canRemove) tokenSetting.addButton((btn) => {
+      let confirmed=false;
+      btn.setButtonText(storage.legacy ? "移除旧令牌" : "移除本机令牌").onClick(async () => {
+        if(storage.legacy&&!confirmed){
+          confirmed=true;
+          btn.setButtonText("确认移除共享设置中的旧令牌");
+          return;
+        }
+        btn.setDisabled(true);
+        try {
+          const result=await syncSvc.disconnectBangumi(this.plugin);
+          new Notice(result?.warning || "已移除令牌并关闭本机自动写回。待重试记录仍保留。");
+          this.display();
+        } catch (_) {
+          new Notice("未能保存设置，重新启动前请重试。");
+        } finally { btn.setDisabled(false); }
       });
     });
 
     tokenSetting.addButton((btn) => {
       btn
-        .setButtonText("验证令牌")
+        .setButtonText(verifyLabel)
+        .setDisabled(!storage.canVerify)
         .setCta()
         .onClick(async () => {
-          const rawVal = tokenInputEl ? tokenInputEl.value : cfg.accessToken;
-          const cleanVal =
-            typeof syncSvc.sanitizeBangumiTokenInput === "function"
-              ? syncSvc.sanitizeBangumiTokenInput(rawVal)
-              : String(rawVal || "").trim();
-          if (tokenInputEl && cleanVal !== tokenInputEl.value) {
-            tokenInputEl.value = cleanVal;
-          }
+          const cleanVal = syncSvc.sanitizeBangumiTokenInput(syncSvc.credentialCandidate(this.plugin,tokenInputEl?.value));
           if (!cleanVal) {
             new Notice("请先粘贴 Bangumi 个人令牌（Access Token）");
             return;
           }
           btn.setDisabled(true);
           btn.setButtonText("验证中…");
+          if(tokenInputEl) tokenInputEl.disabled=true;
           try {
             const res = await syncSvc.verifyBangumiAccessToken(this.plugin, cleanVal);
             if (res.ok && res.user) {
-              new Notice(`已验证 Bangumi 账号：${res.user.nickname || res.user.username} (@${res.user.username})`, 4000);
+              new Notice(res.warning || `已验证 Bangumi 账号：${res.user.nickname || res.user.username} (@${res.user.username})`, 4000);
               this.display();
             } else {
               new Notice(res.error || "个人令牌验证失败", 4500);
             }
           } finally {
             btn.setDisabled(false);
-            btn.setButtonText("验证令牌");
+            if(tokenInputEl) tokenInputEl.disabled=false;
+            btn.setButtonText(verifyLabel);
           }
         });
     });
@@ -6991,8 +6967,10 @@ await this.saveAndSynchronizeNoteScores();
         "默认关闭以防误推。开启后修改进度或评分会进入 2.5 秒防抖后台队列；断网或触发限流时自动暂存待重试，不阻塞本地界面。"
       )
       .addToggle((toggle) => {
+        toggle.setDisabled(!syncSvc.hasConfiguredBangumiToken(this.plugin));
         toggle.setValue(cfg.autoPushOnEdit === true).onChange(async (value) => {
           cfg.autoPushOnEdit = Boolean(value);
+          if (!value) syncSvc.stopBangumiSyncService(this.plugin);
           await this.plugin.saveSettings();
         });
       });
@@ -7012,27 +6990,19 @@ await this.saveAndSynchronizeNoteScores();
     decLockSetting.settingEl.dataset.bgmSettingAnchor = "bangumi-sync";
 
     const shortModeSetting = new Setting(container)
-      .setName("短评同步策略")
-      .setDesc("控制私人观片吐槽是否随同步推至 Bangumi 云端公开短评。")
-      .addDropdown((dd) => {
-        dd.addOptions({
-          manual: "仅手动推送（默认 · 保护私人吐槽）",
-          latest_short: "看完时自动附带最新短评（≤380字）"
-        });
-        dd.setValue(cfg.shortCommentPushMode || "manual");
-        dd.onChange(async (value) => {
-          cfg.shortCommentPushMode = value === "latest_short" ? "latest_short" : "manual";
-          await this.plugin.saveSettings();
-        });
-      });
+      .setName("发布收藏短评")
+      .setDesc("在番剧的「大家在说」中选择全剧短评，核对账号和作品后单独发布。进度、评分和离线重试都不会附带手札。");
     shortModeSetting.settingEl.dataset.bgmSettingAnchor = "bangumi-sync";
 
     if (Array.isArray(cfg.pendingQueue) && cfg.pendingQueue.length > 0) {
       new Setting(container)
         .setName(`离线待重试推送队列（${cfg.pendingQueue.length} 项）`)
-        .setDesc("此前因离线或限流暂存的 Bangumi 推送变更，可随时手动立即重试。")
+        .setDesc(syncSvc.queueSummary(this.plugin,cfg).message)
         .addButton((btn) => {
-          btn.setButtonText("立即重试队列").onClick(async () => {
+          btn.setButtonText("打开同步核对").onClick(()=>syncSvc.openBangumiSyncReconcileModal(this.plugin));
+        })
+        .addButton((btn) => {
+          btn.setButtonText("重试当前账号").setDisabled(!syncSvc.queueSummary(this.plugin,cfg).ready).onClick(async () => {
             btn.setDisabled(true);
             try {
               await syncSvc.flushBangumiPendingQueue(this.plugin, { silentNotice: false });
@@ -7060,10 +7030,13 @@ await this.saveAndSynchronizeNoteScores();
       });
     }
 
+    const standaloneSub = isStandaloneDesktop();
     const master = new Setting(container)
       .setName("开启台词闪卡导出与 AnkiConnect 直推（默认关闭）")
       .setDesc(
-        "关闭时「剧集台词单」保持纯正追番手札体验，完全隐藏制卡按钮；开启后可将任意台词连同原声片段与净画帧一键导出为 Obsidian 闪卡或直推本机 Anki。"
+        standaloneSub
+          ? "关闭时「剧集台词单」保持纯正追番手札体验，完全隐藏制卡按钮；开启后可将任意台词连同原声片段与净画帧一键导出为 Markdown 闪卡或直推本机 Anki。"
+          : "关闭时「剧集台词单」保持纯正追番手札体验，完全隐藏制卡按钮；开启后可将任意台词连同原声片段与净画帧一键导出为 Obsidian 闪卡或直推本机 Anki。"
       )
       .addToggle((toggle) => {
         toggle.setValue(cfg.enabled === true).onChange(async (value) => {
@@ -7086,7 +7059,7 @@ await this.saveAndSynchronizeNoteScores();
     if (compact || !cfg.enabled) return;
 
     new Setting(container)
-      .setName("Obsidian 闪卡保存目录")
+      .setName(standaloneSub ? "Markdown 闪卡保存目录" : "Obsidian 闪卡保存目录")
       .setDesc("导出的双面 Markdown 闪卡（兼容 Spaced Repetition）默认保存路径。")
       .addText((text) => {
         text.setPlaceholder("附件/台词闪卡");
@@ -7192,7 +7165,7 @@ await this.saveAndSynchronizeNoteScores();
       prefCard.createDiv({ cls: "bgm-nas-subhead", text: "1. 默认在线偏好与看后打卡提示" });
       prefCard.createDiv({
         cls: "bgm-nas-subdesc",
-        text: "决定没有本地视频或在手机/平板上点击播放时，主按钮直接打开哪种在线来源；点击主按钮旁的「换源 ▾」随时可弹出完整选择抽屉。"
+        text: "决定没有本地视频或在手机/平板上点击播放时，主按钮直接打开哪种在线来源；点击主按钮旁的「观看方式 ▾」随时可弹出完整选择抽屉。"
       });
 
       new Setting(prefCard)
@@ -7213,7 +7186,11 @@ await this.saveAndSynchronizeNoteScores();
 
       new Setting(prefCard)
         .setName("外部看片满 3 分钟切回时提示打卡")
-        .setDesc("跳转到外部网页、Animeko / Kazumi 或手机播放器看满 3 分钟切回 Obsidian 时，在底部显示温和浮条询问是否把这一集标为已看。")
+        .setDesc(
+          isStandaloneDesktop()
+            ? "跳转到外部网页或 Animeko / Kazumi 看满 3 分钟切回桌面端时，在底部显示温和浮条询问是否把这一集标为已看。"
+            : "跳转到外部网页、Animeko / Kazumi 或手机播放器看满 3 分钟切回 Obsidian 时，在底部显示温和浮条询问是否把这一集标为已看。"
+        )
         .addToggle((toggle) => {
           toggle.setValue(iwCfg.checkInPromptEnabled !== false).onChange(async (value) => {
             iwCfg.checkInPromptEnabled = Boolean(value);
@@ -7536,7 +7513,9 @@ await this.saveAndSynchronizeNoteScores();
           },
           {
             title: "新建只读 API 密钥",
-            body: "用浏览器登录 Jellyfin / Emby 网页后台 → 点击右上角图标进入「控制台」→ 在左侧菜单打开「高级 → API 密钥」→ 点击顶部 + 号新建密钥（应用名称可填 Obsidian），复制生成的密钥粘贴到下方「API 密钥」。"
+            body: isStandaloneDesktop()
+              ? "用浏览器登录 Jellyfin / Emby 网页后台 → 点击右上角图标进入「控制台」→ 在左侧菜单打开「高级 → API 密钥」→ 点击顶部 + 号新建密钥（应用名称可填 Bangumi Manager），复制生成的密钥粘贴到下方「API 密钥」。"
+              : "用浏览器登录 Jellyfin / Emby 网页后台 → 点击右上角图标进入「控制台」→ 在左侧菜单打开「高级 → API 密钥」→ 点击顶部 + 号新建密钥（应用名称可填 Obsidian），复制生成的密钥粘贴到下方「API 密钥」。"
           },
           {
             title: "自动匹配账号",
@@ -8183,7 +8162,7 @@ await this.saveAndSynchronizeNoteScores();
 
   /**
    * 帮助与交流反馈专区：
-   * 1. GitHub 开源仓库地址 (https://github.com/Curelove/bangumi-manager) 与结构化 Issue 提交方案；
+   * 1. GitHub 开源仓库地址 (https://github.com/Curelove/Roxymi) 与结构化 Issue 提交方案；
    * 2. 插件官方 QQ 交流群 (912120107) 与纯代码矢量渲染的群二维码（不向用户本地保存任何图片文件，确保 100% 扫码可用）。
    */
   addHelpAndCommunitySection(container) {
@@ -8191,10 +8170,191 @@ await this.saveAndSynchronizeNoteScores();
       text: "帮助与交流反馈"
     });
 
-    const GITHUB_REPO_URL = "https://github.com/Curelove/bangumi-manager";
-    const GITHUB_NEW_ISSUE_URL = "https://github.com/Curelove/bangumi-manager/issues/new";
+    const GITHUB_REPO_URL = "https://github.com/Curelove/Roxymi";
+    const GITHUB_NEW_ISSUE_URL = "https://github.com/Curelove/Roxymi/issues/new";
     const QQ_GROUP_ID = "912120107";
     const QQ_GROUP_JOIN_URL = "https://qm.qq.com/q/qBNe2OicsU";
+
+    // 推荐联动工具箱统一入口（弹弹play / PotPlayer / MPV / Animeko / Kazumi / qBittorrent / Motrix / FFmpeg / Anki 等官方纯净直达）
+    new Setting(container)
+      .setName("推荐联动工具箱（弹弹play / PotPlayer / Animeko 等官方下载）")
+      .setDesc(
+        "一站式查看与本馆深度联动的本地播放器、在线看番客户端、自动追更下载器、FFmpeg 与 Anki 官方下载地址，桌面端可自动检测本机已安装状态。"
+      )
+      .addButton((btn) => {
+        btn
+          .setButtonText("打开联动工具箱")
+          .setCta()
+          .onClick(() => {
+            this.plugin?.openCompanionToolsModal?.();
+          });
+      });
+
+    // 0. Obsidian 插件端内置「一键检查 + 一键原地升级」（独立桌面端已在左侧「档案库与桌面窗口」统一管理，不重复展示）
+    if (!isStandaloneDesktop()) {
+      const appUpdaterService = require("./app-updater-service.js");
+      const curPluginVer = String(this.plugin?.manifest?.version || "1.1.2");
+      const updCard = container.createDiv({ cls: "bangumi-help-updater-card" });
+      updCard.style.padding = "14px 18px";
+      updCard.style.marginTop = "8px";
+      updCard.style.marginBottom = "10px";
+      updCard.style.borderRadius = "10px";
+      updCard.style.border = "1px solid var(--background-modifier-border)";
+      updCard.style.background = "var(--background-secondary)";
+
+      const uTitle = updCard.createDiv({ text: `插件版本与一键更新（当前 v${curPluginVer}）` });
+      uTitle.style.fontSize = "15px";
+      uTitle.style.fontWeight = "700";
+      uTitle.style.marginBottom = "6px";
+      uTitle.style.color = "var(--text-normal)";
+
+      const uDesc = updCard.createDiv({
+        text: "自动查询 GitHub 最新正式版本（支持 API 限流自动回退订阅源），升级时自动校验完整性、备份旧版并 100% 保留你的 data.json 与所有番剧笔记。"
+      });
+      uDesc.style.fontSize = "12.5px";
+      uDesc.style.lineHeight = "1.55";
+      uDesc.style.color = "var(--text-muted)";
+      uDesc.style.marginBottom = "10px";
+
+      const uStatus = updCard.createDiv();
+      uStatus.style.fontSize = "12.5px";
+      uStatus.style.lineHeight = "1.5";
+      uStatus.style.marginBottom = "8px";
+      uStatus.style.display = "none";
+
+      const uProgWrap = updCard.createDiv();
+      uProgWrap.style.width = "100%";
+      uProgWrap.style.height = "6px";
+      uProgWrap.style.borderRadius = "999px";
+      uProgWrap.style.overflow = "hidden";
+      uProgWrap.style.background = "var(--background-modifier-border)";
+      uProgWrap.style.marginBottom = "10px";
+      uProgWrap.style.display = "none";
+      const uProgFill = uProgWrap.createDiv();
+      uProgFill.style.height = "100%";
+      uProgFill.style.width = "0%";
+      uProgFill.style.background = "var(--interactive-accent)";
+      uProgFill.style.transition = "width 0.2s ease";
+
+      const uBtnRow = updCard.createDiv();
+      uBtnRow.style.display = "flex";
+      uBtnRow.style.flexWrap = "wrap";
+      uBtnRow.style.gap = "8px";
+
+      let latestRel = null;
+      let busy = false;
+      let upgradedInfo = null;
+
+      const setStatus = (msg, tone = "", pct = null) => {
+        if (msg) {
+          uStatus.style.display = "block";
+          uStatus.textContent = msg;
+          uStatus.style.color =
+            tone === "ok"
+              ? "var(--bm7-ok, var(--text-muted))"
+              : tone === "err"
+              ? "var(--color-red, #d94343)"
+              : "var(--text-muted)";
+        } else {
+          uStatus.style.display = "none";
+        }
+        if (typeof pct === "number" && pct > 0 && pct < 100) {
+          uProgWrap.style.display = "block";
+          uProgFill.style.width = `${Math.max(5, Math.min(100, pct))}%`;
+        } else {
+          uProgWrap.style.display = "none";
+        }
+      };
+
+      const renderUpdButtons = () => {
+        uBtnRow.empty();
+        const checkBtn = uBtnRow.createEl("button", {
+          text: busy ? "处理中…" : "检查新版本"
+        });
+        checkBtn.disabled = busy;
+        checkBtn.onclick = async () => {
+          if (busy) return;
+          busy = true;
+          upgradedInfo = null;
+          renderUpdButtons();
+          setStatus("正在连接 GitHub 查询最新版本…", "", 22);
+          try {
+            latestRel = await appUpdaterService.checkLatestRelease({ currentVersion: curPluginVer });
+            busy = false;
+            if (latestRel.hasUpdate) {
+              setStatus(
+                `发现新版本 v${latestRel.version}（发布源：${latestRel.source === "atom" ? "订阅镜像通道" : "GitHub API"}）。点击右侧即可一键原地升级。`,
+                "ok"
+              );
+            } else {
+              setStatus(`当前已是最新版本（v${curPluginVer}，线上最新 v${latestRel.version}）。`, "ok");
+            }
+          } catch (err) {
+            busy = false;
+            setStatus(`检查更新失败：${err?.message || err}`, "err");
+          }
+          renderUpdButtons();
+        };
+
+        if (latestRel && latestRel.hasUpdate && !upgradedInfo) {
+          if (isDesktopNodeAvailable()) {
+            const installBtn = uBtnRow.createEl("button", {
+              cls: "mod-cta",
+              text: `一键原地升级至 v${latestRel.version}`
+            });
+            installBtn.disabled = busy;
+            installBtn.onclick = async () => {
+              if (busy) return;
+              busy = true;
+              renderUpdButtons();
+              try {
+                upgradedInfo = await appUpdaterService.performObsidianPluginUpdate({
+                  app: this.app,
+                  plugin: this.plugin,
+                  releaseInfo: latestRel,
+                  onProgress: (p) => setStatus(p.message, p.phase === "done" ? "ok" : "", p.percent)
+                });
+                busy = false;
+                setStatus(
+                  `已成功升级至 v${upgradedInfo.toVersion}（个人数据 data.json 完整保留，旧版已备份）。请点击「立即重载插件」生效。`,
+                  "ok",
+                  100
+                );
+              } catch (err) {
+                busy = false;
+                setStatus(`升级未完成：${err?.message || err}`, "err");
+              }
+              renderUpdButtons();
+            };
+          }
+          const manualBtn = uBtnRow.createEl("button", {
+            text: "手动前往 GitHub 下载 ↗"
+          });
+          manualBtn.onclick = () => {
+            openExternalUrlInSystemBrowser(latestRel.htmlUrl || appUpdaterService.GITHUB_RELEASES_PAGE);
+          };
+        }
+
+        if (upgradedInfo && upgradedInfo.canHotReload) {
+          const reloadBtn = uBtnRow.createEl("button", {
+            cls: "mod-cta",
+            text: "立即重载插件生效"
+          });
+          reloadBtn.onclick = async () => {
+            try {
+              const pid = this.plugin?.manifest?.id || "bangumi-manager";
+              await this.app.plugins.disablePlugin(pid);
+              await this.app.plugins.enablePlugin(pid);
+              new Notice(`Bangumi Manager 已重载至 v${upgradedInfo.toVersion}`);
+            } catch (_) {
+              new Notice("自动重载未成功，请在 Obsidian 社区插件列表重新开关本插件或重启 Obsidian。");
+            }
+          };
+        }
+      };
+
+      renderUpdButtons();
+    }
 
     // 1. GitHub 仓库与 Issue 反馈方案（采用上下分层全宽卡片布局，避免 Obsidian 默认 Setting 右侧三按钮挤压左侧文字导致 URL 被省略号截断及右侧下方留白）
     const githubCard = container.createDiv({ cls: "bangumi-help-github-card" });
@@ -8324,7 +8484,7 @@ await this.saveAndSynchronizeNoteScores();
     issueGuideEl.innerHTML =
       "<strong>提交 Issue 建议：</strong><br/>" +
       "① 点击上方「复制排障环境信息」获取版本与配置摘要；<br/>" +
-      "② 点击「提交 Issue ↗」打开 <code>github.com/Curelove/bangumi-manager/issues/new</code> 粘贴模板，<strong>并自行补充填写具体问题与复现步骤</strong>；<br/>" +
+      "② 点击「提交 Issue ↗」打开 <code>github.com/Curelove/Roxymi/issues/new</code> 粘贴模板，<strong>并自行补充填写具体问题与复现步骤</strong>；<br/>" +
       "③ 若无法访问 GitHub，也可直接加入 QQ 交流群 <strong>912120107</strong> 反馈。";
 
     const btnRow = infoCol.createDiv();
@@ -8354,6 +8514,21 @@ await this.saveAndSynchronizeNoteScores();
     qrCol.style.boxShadow = "0 4px 14px rgba(0,0,0,0.08)";
 
     this.renderPureCodeQqGroupQrSvg(qrCol);
+
+    // 3. 上游开源项目与灵感致谢（独立一级分类，双端共用，所有具名项目均支持独立直达）
+    const creditsHeading = container.createEl("h3", {
+      text: "上游开源项目与灵感致谢"
+    });
+    creditsHeading.dataset.sectionId = "upstream-credits";
+    try {
+      const upstreamCredits = require("./upstream-credits-catalog.js");
+      if (upstreamCredits && typeof upstreamCredits.renderUpstreamCreditsSection === "function") {
+        upstreamCredits.renderUpstreamCreditsSection(container, {
+          omitTitle: true,
+          openExternal: (url) => openExternalUrlInSystemBrowser(url)
+        });
+      }
+    } catch (_) {}
   }
 
   /**

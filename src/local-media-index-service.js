@@ -10,6 +10,9 @@
 const {
   tryRequireNode,
   isDesktopNodeAvailable,
+  isStandaloneDesktop,
+  getStandaloneHostBridge,
+  trashLocalPathCrossPlatform,
   normalizeUnicodeNfc,
   extnameLower
 } = require("./platform-env.js");
@@ -2199,7 +2202,20 @@ async function moveLocalMediaFileToSystemTrash(plugin, filePath, opts = {}) {
     };
   }
 
-  // 1. 首选 Electron 原生 shell.trashItem（真正移入系统回收站 / macOS 废纸篓）
+  // 1. 首选独立桌面端桥接或 Electron 原生 shell.trashItem（真正移入系统回收站 / macOS 废纸篓）
+  const bridge = getStandaloneHostBridge();
+  if (isStandaloneDesktop() && bridge && typeof bridge.trashItem === "function") {
+    const res = await trashLocalPathCrossPlatform(cleanPath);
+    if (res.ok) {
+      return { ok: true, path: cleanPath, method: res.method || "standalone_bridge" };
+    }
+    return {
+      ok: false,
+      path: cleanPath,
+      unsupportedRecycleBin: true,
+      error: `无法移入系统回收站（可能是移动磁盘或网络盘未启用回收站）：${res.error || "操作被拒绝"}。为防误删已拦截，不会执行永久删除。`
+    };
+  }
   try {
     const electron = tryRequireNode("electron");
     const shell = electron?.shell || tryRequireNode("@electron/remote")?.shell;

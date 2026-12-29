@@ -14,7 +14,8 @@ const {
   tryRequireNode,
   isDesktopNodeAvailable,
   isMobileEnv,
-  joinPosixPath
+  joinPosixPath,
+  getStandaloneHostBridge
 } = require("./platform-env.js");
 const { normalizeAppearance } = require("./v07-themes.js");
 const v07Core = require("./v07-core.js");
@@ -67,11 +68,12 @@ function hashPosterHue(str) {
   return Math.abs(h) % 360;
 }
 
-function parseOptionalScore(raw) {
+function parseOptionalScore(raw, personal = false) {
   const s = String(raw ?? "").trim();
   if (!s || s === "未评分" || s === "未知") return null;
   const n = Number(s);
   if (!Number.isFinite(n) || n < 0 || n > 10) return NaN;
+  if (personal) return n > 0 && Number.isInteger(n * 10) ? n : NaN;
   return Math.round(n * 100) / 100;
 }
 
@@ -97,6 +99,15 @@ function splitUserTags(raw) {
 function pickLocalFolderViaElectron(initialDir = "") {
   try {
     if (!isDesktopNodeAvailable()) return null;
+    const bridge = getStandaloneHostBridge();
+    if (bridge && typeof bridge.pickFolder === "function") {
+      return Promise.resolve(
+        bridge.pickFolder({
+          title: "选择本地动画视频文件夹",
+          initialDir: typeof initialDir === "string" ? initialDir : ""
+        })
+      ).then((picked) => String(picked || "").trim());
+    }
     const electron = tryRequireNode("electron");
     const remote = electron?.remote || tryRequireNode("@electron/remote");
     const dialog = remote?.dialog || electron?.dialog;
@@ -268,12 +279,7 @@ function applyMetadataEditsToNoteContent(rawContent, patch = {}) {
     setFm("开播季度", patch.season);
   }
   if (patch.personalScore !== undefined) {
-    const scoreStr =
-      patch.personalScore === null || patch.personalScore === ""
-        ? "未评分"
-        : String(patch.personalScore);
-    setFm("我的评分", scoreStr);
-    content = noteUtils.updateCalloutTableRow(content, "我的评分", scoreStr);
+    content = noteUtils.writePersonalScore(content, patch.personalScore);
   }
   if (patch.referenceScore !== undefined) {
     const refStr =
@@ -893,7 +899,7 @@ const MODAL_CSS = String.raw`
   overflow-wrap: anywhere;
 }
 .bm-ca-hint.is-ok {
-  color: var(--bm7-ok, #22a06b);
+  color: var(--bm7-ok, #435e71);
 }
 .bm-ca-foot {
   flex: 0 0 auto;
@@ -1106,7 +1112,7 @@ class CustomAnimeModal extends Modal {
       } else {
         this.form.seasonMode = "__none__";
       }
-      const mySc = noteUtils.cleanValue(f["我的评分"]);
+      const mySc = String(noteUtils.resolvePersonalScore(f) ?? "");
       if (mySc && mySc !== "未评分" && mySc !== "未知") this.form.personalScore = mySc;
       const refSc = getF("参考评分");
       if (refSc) this.form.referenceScore = refSc;
@@ -1466,53 +1472,20 @@ class CustomAnimeModal extends Modal {
     };
 
     const scoreField = numGrid.createDiv("bm-ca-field");
-    scoreField.createDiv({ cls: "bm-ca-label", text: "我的评分（0-10）" });
+    scoreField.createDiv({ cls: "bm-ca-label", text: "我的评分（0.1–10）" });
     const scoreInput = scoreField.createEl("input", {
       type: "number",
-      attr: { min: "0", max: "10", step: "0.1", placeholder: "留空为未评分" }
+      attr: { min: "0.1", max: "10", step: "0.1", placeholder: "留空为未评分" }
     });
     scoreInput.value = this.form.personalScore;
 
-    // 快捷评分条
-    const scoreBar = sec1.createDiv("bm-ca-score-bar");
-    const scoreQuickBtns = [];
-    const syncScoreBtns = () => {
-      const curNum = parseOptionalScore(this.form.personalScore);
-      scoreQuickBtns.forEach(({ val, btn }) => {
-        btn.classList.toggle("is-on", curNum !== null && Number.isFinite(curNum) && Math.abs(curNum - val) < 0.001);
-      });
-    };
-    for (let s = 1; s <= 10; s++) {
-      const btn = scoreBar.createEl("button", {
-        cls: "bm-ca-score-btn",
-        attr: { type: "button", title: `设为 ${s} 分` },
-        text: String(s)
-      });
-      btn.onclick = () => {
-        this.form.personalScore = String(s);
-        scoreInput.value = String(s);
-        syncScoreBtns();
-        this.updateLivePreview();
-      };
-      scoreQuickBtns.push({ val: s, btn });
-    }
-    const clearScoreBtn = scoreBar.createEl("button", {
-      cls: "bm-ca-score-btn",
-      attr: { type: "button", title: "清空我的评分" },
-      text: "清空"
+    const scoreBtn = scoreField.createEl("button", { cls: "bm-ca-score-btn", text: "对照打分", attr: {type: "button"} });
+    scoreInput.oninput = () => { this.form.personalScore = scoreInput.value; this.updateLivePreview(); };
+    scoreBtn.onclick = () => require("./personal-score-panel.js").openPersonalScorePanel({
+      plugin: this.plugin, anchor: scoreBtn, draftOnly: true,
+      item: { ...this.editItem, name: this.form.CN || "自定义动画", personalScore: scoreInput.value },
+      onSaved: (v) => { scoreInput.value = v === null ? "" : String(v); scoreInput.oninput(); }
     });
-    clearScoreBtn.onclick = () => {
-      this.form.personalScore = "";
-      scoreInput.value = "";
-      syncScoreBtns();
-      this.updateLivePreview();
-    };
-    scoreInput.oninput = () => {
-      this.form.personalScore = scoreInput.value;
-      syncScoreBtns();
-      this.updateLivePreview();
-    };
-    syncScoreBtns();
 
     // 开播日期 / 年份 / 季度
     const timeGrid = sec1.createDiv("bm-ca-grid-3");
@@ -1817,7 +1790,7 @@ class CustomAnimeModal extends Modal {
       cls: "bm-ca-foot-note",
       text: this.isEditMode
         ? "支持随时再次编辑，或右键卡片进入观片手札与本地视频关联。"
-        : "建档后立即同步至追番台、全部番剧、评分对比与 3D 展厅，兼容本地视频关联。"
+        : "建档后立即同步至追番台、全部番剧、评分对比，兼容本地视频关联。"
     });
     const footActions = foot.createDiv("bm-ca-foot-actions");
     const cancelBtn = footActions.createEl("button", {
@@ -1887,7 +1860,7 @@ class CustomAnimeModal extends Modal {
     const topBadges = drop.createDiv("bm-ca-poster-top-badges");
     topBadges.createSpan({ cls: "bm-ca-pbadge", text: this.form.state || "在看" });
 
-    const pScore = parseOptionalScore(this.form.personalScore);
+    const pScore = parseOptionalScore(this.form.personalScore, true);
     const rScore = parseOptionalScore(this.form.referenceScore);
     let scoreBadgeText = "";
     if (pScore !== null && Number.isFinite(pScore)) {
@@ -2002,9 +1975,9 @@ class CustomAnimeModal extends Modal {
       new Notice("已看集数请填写非负整数。", 3500);
       return;
     }
-    const personalScore = parseOptionalScore(this.form.personalScore);
+    const personalScore = parseOptionalScore(this.form.personalScore, true);
     if (Number.isNaN(personalScore)) {
-      new Notice("「我的评分」请填写 0 到 10 之间的数字（或留空）。", 3500);
+      new Notice("「我的评分」请填写 0.1 到 10 之间的数字，最多一位小数，留空可清除。", 3500);
       return;
     }
     const referenceScore = parseOptionalScore(this.form.referenceScore);

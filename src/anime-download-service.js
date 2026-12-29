@@ -11,7 +11,9 @@ const {
   tryRequireNode,
   isDesktopNodeAvailable,
   isMobileEnv,
+  isStandaloneDesktop,
   openExternalUrlInSystemBrowser,
+  trashLocalPathCrossPlatform,
   normalizeUnicodeNfc,
   pickNativeFolderOnDesktop,
   crossPlatformPath: path,
@@ -2173,7 +2175,7 @@ async function fetchBgmSubjectAliasesCached(plugin, subjectId, timeoutMs = 3400)
     const resp = await requestTextCrossPlatform(`https://api.bgm.tv/v0/subjects/${encodeURIComponent(cleanId)}`, {
       timeoutMs,
       headers: {
-        "User-Agent": "Curelove/bangumi-manager (https://github.com/Curelove/bangumi-manager)",
+        "User-Agent": "Curelove/Roxymi (https://github.com/Curelove/Roxymi)",
         Accept: "application/json"
       }
     });
@@ -3111,6 +3113,12 @@ function detectQbBtBackupHashPresence(hashes) {
 /**
  * 统一三档下载投递入口（兼容 qB CLI、qB WebUI、Aria2/Motrix RPC、比特彗星/迅雷/FDM/系统默认 BT、网盘磁力复制）
  */
+function acceptedTargets(targets, result) {
+  if (!Array.isArray(result?.acceptedIndexes)) return targets;
+  const submitted = (Array.isArray(targets) ? targets : [targets]).filter(Boolean);
+  return result.acceptedIndexes.map(index => submitted[index]).filter(Boolean);
+}
+
 async function dispatchDownloadForAnime(plugin, item, episodeTargets, options = {}) {
   const res = await downloaderAdapters.dispatchDownloadTargets(plugin, item, episodeTargets, {
     ...options,
@@ -3120,17 +3128,18 @@ async function dispatchDownloadForAnime(plugin, item, episodeTargets, options = 
     compactMagnetFn: buildCompactMobileMagnet
   });
   if (res && res.ok && res.tier !== 3) {
-    recordDownloadDispatchLedger(plugin, item, episodeTargets, res, options.dispatchSource || "manual");
+    recordDownloadDispatchLedger(plugin, item, acceptedTargets(episodeTargets, res), res, options.dispatchSource || "manual");
   }
   if (res && res.ok && res.tier === 1) {
     const meta = downloaderAdapters.getDownloaderMeta(res.adapterId);
+    const recipient = res.adapterId === "aria2_rpc" ? downloaderAdapters.rpcDisplayName(downloaderAdapters.getEffectiveAria2RpcUrl(plugin)) : meta.shortName;
     roxyMascotService.emitRoxyEvent(plugin, {
       type: "download:dispatched",
       state: "success",
       category: "追番下载",
       priority: roxyMascotService.PRIORITY.HIGH,
       dedupeKey: `dl:${item?.name}:${res.dispatchedCount}:${Date.now()}`,
-      message: `已经帮您把《${item?.name || "作品"}》的 ${res.dispatchedCount} 集下载任务发送给 ${meta.shortName} 了${
+      message: `已经帮您把《${item?.name || "作品"}》的 ${res.dispatchedCount} 集下载任务发送给 ${recipient} 了${
         res.torrentFileHitCount > 0 ? `（已预先拉取 ${res.torrentFileHitCount} 份种子文件）` : "（已附带加速节点列表）"
       }，保存位置已对准本地番剧目录哦。`
     });
@@ -3542,15 +3551,23 @@ function shouldDispatchRssEpisodeWithV2Upgrade({ epNum, itemVersion = 1, watched
   return { shouldDispatch: true, isVersionUpgrade: false, upgradeFromVersion: 0, reason: "new_episode" };
 }
 
+// 同一插件中手动与定时检查共用订阅锁，不阻塞其他番剧。
+const rssChecksInFlight = new WeakMap();
+const RSS_RULE_FIELDS = [
+  "enabled", "updatedAt", "rssUrl", "streamId", "savePath", "notePath",
+  "animeName", "keyword", "mustContain", "mustNotContain", "baselineTimeMs"
+];
+
 /**
  * 插件侧磁力 RSS 追更轮询器：拉取已启用订阅的 RSS XML，校验连续片名、过滤已看/本地已有/已投递剧集后推送给 qBittorrent。
  * 默认覆盖「在看」与「想看」（支持养肥预下载），仅自动跳过「已看 / 搁置 / 抛弃 / 已弃」作品。
  * 严格尊重用户的暂停/移除操作，绝不从笔记残留的 YAML 属性中静默复活已删除的订阅规则。
  */
 async function pollPluginRssSubscriptions(plugin, options = {}) {
-  if (!isDesktopNodeAvailable() || !plugin?.settings) return { checked: 0, dispatched: 0, skippedStopped: 0, versionUpgradedCount: 0 };
+  const empty = { checked: 0, dispatched: 0, skippedStopped: 0, versionUpgradedCount: 0 };
+  if (!isDesktopNodeAvailable() || !plugin?.settings || plugin.unloaded) return empty;
   if (plugin._isPollingPluginRss && !options.allowConcurrentSingle) {
-    return { checked: 0, dispatched: 0, skippedStopped: 0, versionUpgradedCount: 0 };
+    return { ...empty, skipMessage: "正在检查订阅，请稍候" };
   }
   const setLock = !options.allowConcurrentSingle;
   if (setLock) plugin._isPollingPluginRss = true;
@@ -3559,6 +3576,7 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
     if (!options.targetItem) {
       await healPollutedPluginRssSubscriptions(plugin).catch(() => {});
     }
+    if (plugin.unloaded || !plugin.settings) return empty;
     const qbStatus = detectQbittorrentStatus(plugin);
     const fetchXmlFn =
       typeof options.fetchRssXmlFn === "function" ? options.fetchRssXmlFn : fetchComicatRssXml;
@@ -3571,6 +3589,7 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
       : typeof plugin.collectDashboardItems === "function"
       ? await plugin.collectDashboardItems().catch(() => [])
       : [];
+    if (plugin.unloaded || !plugin.settings) return empty;
     const byName = new Map();
     const bySavePath = new Map();
     const byNotePath = new Map();
@@ -3598,12 +3617,26 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
     let dirty = false;
     const perSubResults = [];
 
+    const active = rssChecksInFlight.get(plugin) || new Set();
+    rssChecksInFlight.set(plugin, active);
+    let skipMessage = "";
     for (const [key, sub] of entriesToPoll) {
+      if (plugin.unloaded) break;
       if (!sub || (!options.includePaused && sub.enabled === false) || !sub.rssUrl) continue;
-      if (isGenericSiteWideRssFeed(sub.rssUrl)) {
+      if (plugin.settings?.pluginRssSubscriptions?.[key] !== sub || isGenericSiteWideRssFeed(sub.rssUrl)) continue;
+      if (active.has(key)) {
+        skipMessage = "这部番剧正在检查更新，请稍候";
         continue;
       }
+      active.add(key);
+      try {
+        await checkSubscription(key, sub);
+      } finally {
+        active.delete(key);
+      }
+    }
 
+    async function checkSubscription(key, sub) {
       const resolved = options.targetItem
         ? { matched: true, item: options.targetItem }
         : resolveNoteItemForSubscription(key, sub, items, byName, bySavePath, byNotePath);
@@ -3621,7 +3654,7 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
           sub.lastError = "";
           dirty = true;
         }
-        continue;
+        return;
       }
       if (resolved.matched && noteItem.file?.path && sub.notePath !== noteItem.file.path) {
         sub.notePath = noteItem.file.path;
@@ -3643,14 +3676,26 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
         sub.lastError = msg;
         dirty = true;
         perSubResults.push({ key, status: "error_downloader", error: msg, dispatched: 0 });
-        continue;
+        return;
       }
+
+      // 订阅可能被原地修改，也可能被同名新规则替换。旧请求不能写回新规则。
+      const snapshot = Object.fromEntries(RSS_RULE_FIELDS.map((field) => [field, sub[field]]));
+      const endpoint = () => directId === "aria2_rpc" ? plugin.settings.aria2RpcUrl :
+        directId === "qb_webui" ? plugin.settings.qbWebUiUrl : plugin.settings.qbittorrentExePath;
+      const selectedEndpoint = endpoint();
+      const stillCurrent = () => !plugin.unloaded &&
+        plugin.settings?.pluginRssSubscriptions?.[key] === sub &&
+        RSS_RULE_FIELDS.every((field) => sub[field] === snapshot[field]) &&
+        endpoint() === selectedEndpoint && downloaderAdapters.resolveActiveDownloaderId(plugin, noteItem) === itemDlId;
+      const discard = () => { skipMessage = "订阅已更改，本次检查已取消"; };
 
       checked++;
       let xml = "";
       try {
         xml = await fetchXmlFn(sub.rssUrl);
       } catch (fetchErr) {
+        if (!stillCurrent()) return discard();
         errorCount++;
         const errMsg = `拉取 RSS 订阅失败：${String(fetchErr?.message || "网络超时或站点不可达")}`;
         lastError = errMsg;
@@ -3659,8 +3704,9 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
         sub.lastError = errMsg;
         dirty = true;
         perSubResults.push({ key, status: "error_rss", error: errMsg, dispatched: 0 });
-        continue;
+        return;
       }
+      if (!stillCurrent()) return discard();
       if (!xml) {
         errorCount++;
         const errMsg = "RSS 源返回为空，稍后自动重试";
@@ -3670,7 +3716,7 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
         sub.lastError = errMsg;
         dirty = true;
         perSubResults.push({ key, status: "error_rss", error: errMsg, dispatched: 0 });
-        continue;
+        return;
       }
 
       const subAnimeCtx = {
@@ -3760,22 +3806,37 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
         newTargets.push(epItem);
       }
 
+      if (!stillCurrent()) return discard();
       if (newTargets.length > 0) {
         const dlRes = await dispatchFn(plugin, noteItem, newTargets, {
           adapterId: directId,
           dispatchSource: "auto_rss"
         });
+        const accepted = acceptedTargets(newTargets, dlRes);
+        if (!stillCurrent()) {
+          // 已被下载器接收的任务无法撤销。同源原订阅只保留去重记录，避免恢复后重复投递。
+          if (dlRes?.ok && !plugin.unloaded && plugin.settings?.pluginRssSubscriptions?.[key] === sub &&
+              sub.rssUrl === snapshot.rssUrl) {
+            const hashes = new Set(Array.isArray(sub.matchedHashes) ? sub.matchedHashes : []);
+            for (const t of accepted) hashes.add(t.infoHash);
+            sub.matchedHashes = Array.from(hashes).slice(-400);
+            dirty = true;
+          }
+          if (dlRes?.ok) dispatched += accepted.length;
+          else discard();
+          return;
+        }
         if (dlRes && dlRes.ok) {
-          dispatched += newTargets.length;
-          const upgradedList = newTargets.filter((t) => t._isVersionUpgrade);
+          dispatched += accepted.length;
+          const upgradedList = accepted.filter((t) => t._isVersionUpgrade);
           versionUpgradedCount += upgradedList.length;
-          for (const t of newTargets) matchedSet.add(t.infoHash);
+          for (const t of accepted) matchedSet.add(t.infoHash);
           sub.lastMatchTitle = upgradedList.length > 0
             ? `[${upgradedList[0]._upgradeTag || "v2 修正版升级"}] ${upgradedList[0].title || ""}`
-            : newTargets[0].title || "";
+            : accepted[0]?.title || "";
           sub.lastDispatchedAt = Date.now();
-          sub.lastDispatchedCount = newTargets.length;
-          sub.lastDispatchedEpisodes = newTargets
+          sub.lastDispatchedCount = accepted.length;
+          sub.lastDispatchedEpisodes = accepted
             .map((t) => Number(t.episode))
             .filter((n) => Number.isFinite(n) && n > 0)
             .sort((a, b) => a - b);
@@ -3800,7 +3861,12 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
               }
             } catch (_) {}
           }
-          perSubResults.push({ key, status: "ok_dispatched", dispatched: newTargets.length, episodes: sub.lastDispatchedEpisodes });
+          if (accepted.length < newTargets.length) {
+            sub.lastCheckStatus = "error_downloader";
+            sub.lastError = lastError = `下载器已接收 ${accepted.length} 集，剩余 ${newTargets.length - accepted.length} 集下次检查时重试`;
+            errorCount++;
+          }
+          perSubResults.push({ key, status: sub.lastCheckStatus, error: sub.lastError, dispatched: accepted.length, episodes: sub.lastDispatchedEpisodes });
           dirty = true;
         } else {
           errorCount++;
@@ -3828,10 +3894,11 @@ async function pollPluginRssSubscriptions(plugin, options = {}) {
       sub.lastCheckedAt = Date.now();
     }
 
-    if (dirty && typeof plugin.saveSettings === "function") {
+    if (dirty && !plugin.unloaded && typeof plugin.saveSettings === "function") {
       await plugin.saveSettings().catch(() => {});
     }
     return {
+      ...(skipMessage ? { skipMessage } : {}),
       checked,
       dispatched,
       skippedStopped,
@@ -4388,7 +4455,7 @@ function openAllRssSubscriptionsManagerModal(plugin, onChanged = null) {
                 ? `已检查 ${res.checked} 部追更番剧，发现并添加 ${res.dispatched} 集新更新${skipHint}${errHint}`
                 : res.errorCount > 0
                 ? `已检查 ${res.checked} 部追更番剧，遇到 ${res.errorCount} 处异常：${res.lastError || "请检查网络或下载器"}${skipHint}`
-                : `已检查 ${res.checked} 部「在看 / 想看」追更番剧，当前暂无未下载的新集${skipHint}`,
+                : res.skipMessage || `已检查 ${res.checked} 部「在看 / 想看」追更番剧，当前暂无未下载的新集${skipHint}`,
               res.errorCount > 0 ? 5200 : 3800
             );
           }
@@ -4575,8 +4642,10 @@ async function syncRssFeedAndRuleToQbittorrent(
       dispatchSource: "auto_rss"
     });
     if (dlRes && dlRes.ok) {
-      dispatchedCount = dlRes.dispatchedCount || missingEpisodes.length;
-      for (const ep of missingEpisodes) {
+      const accepted = acceptedTargets(missingEpisodes, dlRes);
+      dispatchedCount = dlRes.dispatchedCount || accepted.length;
+      if (accepted.length < missingEpisodes.length) dispatchError = dlRes.userNotice;
+      for (const ep of accepted) {
         if (ep?.infoHash) seedHashes.add(String(ep.infoHash).toLowerCase());
         const n = Number(ep?.episode);
         if (Number.isFinite(n) && n > 0) dispatchedEps.push(n);
@@ -4707,11 +4776,8 @@ async function bindAnimeDownloadSourceToNote(
 async function trashOrUnlinkExternalFile(absPath) {
   if (!absPath || !fs.existsSync(absPath)) return false;
   try {
-    const electron = tryRequireNode("electron");
-    if (electron?.shell && typeof electron.shell.trashItem === "function") {
-      await electron.shell.trashItem(absPath);
-      if (!fs.existsSync(absPath)) return true;
-    }
+    const trashRes = await trashLocalPathCrossPlatform(absPath);
+    if (trashRes?.ok && !fs.existsSync(absPath)) return true;
   } catch (_) {}
   try {
     fs.unlinkSync(absPath);
@@ -5459,11 +5525,13 @@ function openRssDuplicateConfirmModal(plugin, item, report, actionMeta = {}, onC
         }
       }
 
-      // 3. 当前 Obsidian 动画笔记已绑定属性检测
+      // 3. 当前动画笔记已绑定属性检测
       const noteSec = detailBox.createDiv("curator-rss-check-sec");
       noteSec.createDiv({
         cls: "curator-rss-check-sec-head",
-        text: "③ 当前 Obsidian 动画笔记已绑定源检测"
+        text: isStandaloneDesktop()
+          ? "③ 当前动画笔记已绑定源检测"
+          : "③ 当前 Obsidian 动画笔记已绑定源检测"
       });
       if (report.noteBoundRss || report.noteBoundKeyword) {
         const noteRow = noteSec.createDiv("curator-rss-check-item");
@@ -6527,12 +6595,12 @@ const DOWNLOAD_MODAL_V099_CSS = String.raw`
   transform:scale(1.12);
 }
 .bm9-dl-load-step.is-done{
-  border-color:color-mix(in srgb, var(--bm7-ok, #2e9e62) 40%, var(--bm7-line));
-  color:var(--bm7-ok, #2e9e62);
-  background:color-mix(in srgb, var(--bm7-ok, #2e9e62) 8%, var(--bm7-surface));
+  border-color:color-mix(in srgb, var(--bm7-ok, #486476) 40%, var(--bm7-line));
+  color:var(--bm7-ok, #486476);
+  background:color-mix(in srgb, var(--bm7-ok, #486476) 8%, var(--bm7-surface));
 }
 .bm9-dl-load-step.is-done .bm9-dl-load-step-dot{
-  background:var(--bm7-ok, #2e9e62);
+  background:var(--bm7-ok, #486476);
 }
 
 @media (max-width: 720px){
@@ -7953,22 +8021,20 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
 
       if (chosenId === "aria2_rpc") {
         const rpcRow = card.createDiv("bm9-dl-setup-row");
-        const motrixPresetBtn = rpcRow.createEl("button", {
-          cls: `curator-dl-mini-btn ${/:16800\b/.test(this.setupDraftRpcUrl) ? "is-accent" : ""}`,
-          text: "Motrix (16800)"
-        });
-        motrixPresetBtn.onclick = () => {
-          this.setupDraftRpcUrl = downloaderAdapters.ARIA2_PRESETS.motrix.url;
-          this.renderQuickSetupCard();
-        };
-        const aria2PresetBtn = rpcRow.createEl("button", {
-          cls: `curator-dl-mini-btn ${/:6800\b/.test(this.setupDraftRpcUrl) ? "is-accent" : ""}`,
-          text: "Aria2 (6800)"
-        });
-        aria2PresetBtn.onclick = () => {
-          this.setupDraftRpcUrl = downloaderAdapters.ARIA2_PRESETS.aria2.url;
-          this.renderQuickSetupCard();
-        };
+        rpcRow.style.flexWrap = "wrap";
+        for (const preset of Object.values(downloaderAdapters.ARIA2_PRESETS)) {
+          if (!preset.url) continue;
+          const btn = rpcRow.createEl("button", {
+            cls: "curator-dl-mini-btn" + (preset.url === this.setupDraftRpcUrl ? " is-accent" : ""),
+            text: preset.label.replace("（默认 ", " ").replace("）", "")
+          });
+          btn.onclick = () => {
+            if (this.setupDraftRpcUrl !== preset.url) this.setupDraftRpcSecret = "";
+            this.setupDraftRpcUrl = preset.url;
+            this.setupTestResult = null;
+            this.renderQuickSetupCard();
+          };
+        }
         const urlInput = rpcRow.createEl("input", {
           type: "text",
           cls: "bm9-dl-input",
@@ -7976,7 +8042,9 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
         });
         urlInput.value = this.setupDraftRpcUrl;
         urlInput.oninput = () => {
+          if (this.setupDraftRpcUrl !== urlInput.value.trim()) secInput.value = this.setupDraftRpcSecret = "";
           this.setupDraftRpcUrl = urlInput.value.trim();
+          this.setupTestResult = null;
         };
         const secInput = rpcRow.createEl("input", {
           type: "password",
@@ -8010,7 +8078,11 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
         });
         urlInput.value = this.setupDraftQbUrl;
         urlInput.oninput = () => {
+          if (this.setupDraftQbUrl !== urlInput.value.trim()) {
+            userInput.value = this.setupDraftQbUser = passInput.value = this.setupDraftQbPass = "";
+          }
           this.setupDraftQbUrl = urlInput.value.trim();
+          this.setupTestResult = null;
         };
         const userInput = qbRow.createEl("input", {
           type: "text",
@@ -8116,13 +8188,9 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
           this.plugin.settings.localAnimeRoot = this.setupDraftRoot;
         }
         if (chosenId === "aria2_rpc") {
-          this.plugin.settings.aria2RpcUrl = this.setupDraftRpcUrl || downloaderAdapters.ARIA2_PRESETS.motrix.url;
+          this.plugin.settings.aria2RpcUrl = this.setupDraftRpcUrl;
           this.plugin.settings.aria2RpcSecret = this.setupDraftRpcSecret;
-          this.plugin.settings.aria2RpcPreset = /:6800\b/.test(this.plugin.settings.aria2RpcUrl)
-            ? "aria2"
-            : /:16800\b/.test(this.plugin.settings.aria2RpcUrl)
-            ? "motrix"
-            : "custom";
+          this.plugin.settings.aria2RpcPreset = downloaderAdapters.rpcPresetForUrl(this.setupDraftRpcUrl);
         } else if (chosenId === "qb_webui") {
           this.plugin.settings.qbWebUiUrl = this.setupDraftQbUrl || "http://127.0.0.1:8080";
           this.plugin.settings.qbWebUiUsername = this.setupDraftQbUser;
@@ -8294,7 +8362,7 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
               } else if (r.dispatched > 0) {
                 new NoticeClass(`已发现并推送 ${r.dispatched} 集新更新至下载器`, 4000);
               } else {
-                new NoticeClass("已核对锁定源，当前暂无未推送的新集", 3400);
+                new NoticeClass(r.skipMessage || "已核对锁定源，当前暂无未推送的新集", 3400);
               }
             }
           } finally {
@@ -8362,7 +8430,7 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
       const telOk = Boolean(this.liveTelemetry?.ok);
       const telLabel = telOk
         ? this.liveTelemetry.channel === "aria2_rpc"
-          ? "已连通 Motrix / Aria2 RPC（实时同步百分比与网速）"
+          ? `已连通 ${downloaderAdapters.rpcDisplayName(downloaderAdapters.getEffectiveAria2RpcUrl(this.plugin))}（实时同步百分比与网速）`
           : "已连通 qBittorrent 本地 WebUI（实时同步百分比、网速与卡种诊断）"
         : this.liveTelemetry?.needsAuth
         ? "检测到 qB WebUI，但需要登录验证（或勾选对本地主机跳过验证）"
@@ -8636,18 +8704,30 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
             if (id !== "aria2_rpc" && id !== "qb_webui") return;
             const form = configSlot.createDiv("bm9-dl-pop-form");
             if (id === "aria2_rpc") {
-              form.createDiv({ cls: "bm9-dl-pop-field-label", text: "Motrix / Aria2 JSON-RPC 接口" });
+              form.createDiv({ cls: "bm9-dl-pop-field-label", text: "下载器的 aria2 兼容接口" });
               const pRow = form.createDiv("bm9-dl-pop-row");
-              const mBtn = pRow.createEl("button", { cls: "curator-dl-mini-btn", text: "Motrix 16800" });
-              const aBtn = pRow.createEl("button", { cls: "curator-dl-mini-btn", text: "Aria2 6800" });
+              pRow.style.flexWrap = "wrap";
               const urlInp = form.createEl("input", { type: "text", placeholder: "http://127.0.0.1:16800/jsonrpc" });
               urlInp.value = downloaderAdapters.getEffectiveAria2RpcUrl(this.plugin);
               urlInp.style.cssText = "width:100%;height:30px;padding:0 9px;border-radius:7px;border:1px solid var(--bm7-line);background:var(--bm7-surface);color:var(--bm7-ink);font-size:12px;";
               const secInp = form.createEl("input", { type: "password", placeholder: "密钥（无密码可留空）" });
               secInp.value = String(this.plugin.settings.aria2RpcSecret || "");
               secInp.style.cssText = urlInp.style.cssText;
-              mBtn.onclick = () => { urlInp.value = downloaderAdapters.ARIA2_PRESETS.motrix.url; };
-              aBtn.onclick = () => { urlInp.value = downloaderAdapters.ARIA2_PRESETS.aria2.url; };
+              const resetRpc = () => {
+                secInp.value = "";
+                statusEl.textContent = "";
+              };
+              urlInp.oninput = resetRpc;
+              for (const preset of Object.values(downloaderAdapters.ARIA2_PRESETS)) {
+                if (!preset.url) continue;
+                const btn = pRow.createEl("button", {
+                  cls: "curator-dl-mini-btn", text: preset.label.replace("（默认 ", " ").replace("）", "")
+                });
+                btn.onclick = () => {
+                  if (urlInp.value.trim() !== preset.url) resetRpc();
+                  urlInp.value = preset.url;
+                };
+              }
               const statusEl = form.createDiv({ cls: "bm9-dl-setup-test-msg" });
               const actRow = form.createDiv("bm9-dl-pop-row");
               const testBtn = actRow.createEl("button", { cls: "curator-dl-mini-btn", text: "测试连接" });
@@ -8663,13 +8743,9 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
                 statusEl.className = `bm9-dl-setup-test-msg ${r.ok ? "is-ok" : "is-err"}`;
               };
               saveBtn.onclick = async () => {
-                this.plugin.settings.aria2RpcUrl = urlInp.value.trim() || downloaderAdapters.ARIA2_PRESETS.motrix.url;
+                this.plugin.settings.aria2RpcUrl = urlInp.value.trim();
                 this.plugin.settings.aria2RpcSecret = secInp.value.trim();
-                this.plugin.settings.aria2RpcPreset = /:6800\b/.test(this.plugin.settings.aria2RpcUrl)
-                  ? "aria2"
-                  : /:16800\b/.test(this.plugin.settings.aria2RpcUrl)
-                  ? "motrix"
-                  : "custom";
+                this.plugin.settings.aria2RpcPreset = downloaderAdapters.rpcPresetForUrl(urlInp.value);
                 await this.plugin.saveSettings?.();
                 this.renderQuickEnvBar();
                 close();
@@ -8684,6 +8760,9 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
               uInp.value = String(this.plugin.settings.qbWebUiUsername || "");
               const pInp = uRow.createEl("input", { type: "password", placeholder: "密码（可选）" });
               pInp.value = String(this.plugin.settings.qbWebUiPassword || "");
+              urlInp.oninput = () => {
+                uInp.value = pInp.value = statusEl.textContent = "";
+              };
               const statusEl = form.createDiv({ cls: "bm9-dl-setup-test-msg" });
               const actRow = form.createDiv("bm9-dl-pop-row");
               const testBtn = actRow.createEl("button", { cls: "curator-dl-mini-btn", text: "测试连接" });
@@ -9300,7 +9379,7 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
               } else if (res.dispatched > 0) {
                 new NoticeClass(`已发现并推送《${this.item?.name}》的 ${res.dispatched} 集新更新至下载器`, 4000);
               } else {
-                new NoticeClass(`已检查《${this.item?.name}》锁定源，当前暂无未推送的新集`, 3200);
+                new NoticeClass(res.skipMessage || `已检查《${this.item?.name}》锁定源，当前暂无未推送的新集`, 3200);
               }
             }
           } finally {
@@ -10114,7 +10193,7 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
                         ? `检查失败：${r.lastError}`
                         : r.dispatched > 0
                         ? `已发现并推送 ${r.dispatched} 集新更新`
-                        : "已检查锁定源，当前暂无未推送新集",
+                        : r.skipMessage || "已检查锁定源，当前暂无未推送新集",
                       r.errorCount > 0 ? 5000 : 3600
                     );
                   }
@@ -11328,7 +11407,7 @@ function openLocalFolderDiagnosticsModal(plugin, item, onUpdated = null) {
               nameLine.createSpan({
                 attr: {
                   style:
-                    "display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:12px;font-weight:650;background:rgba(58,154,108,0.16);color:var(--color-green, #357a56);flex-shrink:0;"
+                    "display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:12px;font-weight:650;background:rgba(80,96,118,0.12);color:var(--bm7-ok, var(--text-muted));flex-shrink:0;"
                 },
                 text: "默认播放"
               });

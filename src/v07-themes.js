@@ -16,7 +16,18 @@ const { h, clear, svgEl, icon, segmented, toggleRow, applyAmbient } = require(".
 const { roxyLineArtMarkup } = require("./v07-roxy-art.js");
 const { createRoxyMiniPreviewEl } = require("./v08-roxy-live-rig.js");
 const { attachCoverGlowMotion } = require("./v08-motion-and-lens.js");
-const { isMobileEnv } = require("./platform-env.js");
+const { isMobileEnv, isStandaloneDesktop } = require("./platform-env.js");
+
+function getThemeDisplayCopy(themeObj) {
+  if (!themeObj) return { name: "", desc: "" };
+  if (themeObj.id === "follow" && typeof isStandaloneDesktop === "function" && isStandaloneDesktop()) {
+    return {
+      name: "跟随系统明暗",
+      desc: "跟随当前系统明暗主题配色，深浅自动切换"
+    };
+  }
+  return { name: themeObj.name, desc: themeObj.desc };
+}
 
 const DEFAULT_THEME_MOTION = {
   follow: false,
@@ -412,7 +423,7 @@ function renderAppearancePicker(host, opts = {}) {
   let currentRatingSource = opts.ratingSourceOptions ? String(opts.ratingSourceOptions.value || "bangumi") : "bangumi";
   if (opts.ratingSourceOptions && Array.isArray(opts.ratingSourceOptions.items)) {
     ratingSourceHint = h("div.bm7-toggle-hint", {
-      text: "控制追番封面、全部番剧与 3D 展厅等单评分位默认显示的评分依据（该站未同步时自动回退 Bangumi）"
+      text: "控制追番封面、全部番剧等单评分位默认显示的评分依据（该站未同步时自动回退 Bangumi）"
     });
     ratingSourceSegHost = h("div.bm8-motion-tier-seg");
     ratingSourceRow = h("div.bm8-motion-tier-row", [
@@ -443,6 +454,7 @@ function renderAppearancePicker(host, opts = {}) {
     const curThemeObj = THEMES.find((t) => t.id === a.theme) || THEMES[0];
 
     for (const t of THEMES) {
+      const tCopy = getThemeDisplayCopy(t);
       const lv = (a.themeMotionLevel && a.themeMotionLevel[t.id]) || "off";
       const hasMotion = lv !== "off";
       const tagText = lv === "full" ? "动态" : lv === "lite" ? "轻巧" : "";
@@ -473,10 +485,10 @@ function renderAppearancePicker(host, opts = {}) {
           ]),
           h("span.bm7-theme-meta", [
             h("span.bm7-theme-name", [
-              h("span.bm7-theme-name-text", { text: t.name }),
+              h("span.bm7-theme-name-text", { text: tCopy.name }),
               tagText ? h("span.bm7-theme-tag", { cls: lv === "lite" ? "is-lite" : "", text: tagText }) : null
             ]),
-            h("span.bm7-theme-desc", { text: (mobile && t.mobileDesc) || t.desc })
+            h("span.bm7-theme-desc", { text: (mobile && t.mobileDesc) || tCopy.desc })
           ]),
           t.id === a.theme ? h("span.bm7-theme-check", [icon("check", 14)]) : null
         ]
@@ -484,7 +496,7 @@ function renderAppearancePicker(host, opts = {}) {
       grid.appendChild(card);
     }
 
-    motionTierLabel.textContent = `当前外观动效强度（${curThemeObj.name}）`;
+    motionTierLabel.textContent = `当前外观动效强度（${getThemeDisplayCopy(curThemeObj).name}）`;
     if (a.motionLevel === "full") {
       motionTierHint.textContent =
         (mobile && curThemeObj.mobileMotionHint) ||

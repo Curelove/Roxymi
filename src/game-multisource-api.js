@@ -100,7 +100,7 @@ async function searchBangumiGameSource(keyword) {
         headers: {
           "Content-Type": "application/json",
           "Accept": "application/json",
-          "User-Agent": "Curelove/bangumi-manager (https://github.com/Curelove/bangumi-manager)"
+          "User-Agent": "Curelove/Roxymi (https://github.com/Curelove/Roxymi)"
         },
         body: JSON.stringify({
           keyword: kw,
@@ -378,7 +378,7 @@ async function enrichGameCandidateDetail(candidate) {
           method: "GET",
           headers: {
             "Accept": "application/json",
-            "User-Agent": "Curelove/bangumi-manager (https://github.com/Curelove/bangumi-manager)"
+            "User-Agent": "Curelove/Roxymi (https://github.com/Curelove/Roxymi)"
           }
         },
         5000

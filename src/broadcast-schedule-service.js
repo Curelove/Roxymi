@@ -17,6 +17,7 @@ const {
   isDesktopNodeAvailable,
   isMobileEnv,
   tryRequireNode,
+  revealItemInFolderCrossPlatform,
   normalizeUnicodeNfc
 } = require("./platform-env.js");
 const localMediaIndexService = require("./local-media-index-service.js");
@@ -25,7 +26,7 @@ const CALENDAR_API_URL = "https://api.bgm.tv/calendar";
 const CALENDAR_TTL_MS = 6 * 60 * 60 * 1000;
 const CALENDAR_TIMEOUT_MS = 6000;
 const BGM_HEADERS = {
-  "User-Agent": "Curelove/bangumi-manager (https://github.com/Curelove/bangumi-manager)",
+  "User-Agent": "Curelove/Roxymi (https://github.com/Curelove/Roxymi)",
   Accept: "application/json"
 };
 
@@ -724,12 +725,7 @@ async function exportBroadcastScheduleIcs(plugin, entries = [], opts = {}) {
         if (pathMod && adapter && typeof adapter.getBasePath === "function") {
           absPath = pathMod.join(adapter.getBasePath(), vaultRelPath);
           if (opts.revealInFolder !== false) {
-            try {
-              const electron = tryRequireNode("electron");
-              if (electron?.shell?.showItemInFolder) {
-                electron.shell.showItemInFolder(absPath);
-              }
-            } catch (_) {}
+            revealItemInFolderCrossPlatform(absPath);
           }
         }
       }

@@ -9,7 +9,9 @@ const {
   isDesktopNodeAvailable,
   isMobileEnv,
   openExternalUrlInSystemBrowser,
-  writeVaultBinaryFile
+  writeVaultBinaryFile,
+  getStandaloneHostBridge,
+  resolveBundledPluginAssetAbsPath
 } = require("./platform-env.js");
 
 const BGM_USER_AGENT = "BangumiManagerObsidianPlugin/1.3 (https://github.com/bangumi-manager)";
@@ -2352,6 +2354,11 @@ function ensureMoegirlPartitionUserAgent() {
     const ses = remote?.session?.fromPartition?.("persist:moegirl");
     if (ses && typeof ses.setUserAgent === "function") {
       ses.setUserAgent(cleanUa);
+      return cleanUa;
+    }
+    const bridge = getStandaloneHostBridge();
+    if (bridge && typeof bridge.setSessionUserAgent === "function") {
+      bridge.setSessionUserAgent("persist:moegirl", cleanUa);
     }
   } catch (_) {}
   return cleanUa;
@@ -2406,7 +2413,7 @@ async function fetchMoegirlViaElectronDom(candidateNames = [], timeoutMs = 7500)
 
     try {
       const cleanUa = ensureMoegirlPartitionUserAgent();
-      webview = document.createElement("webview");
+      webview = getStandaloneHostBridge()?.createReferenceView?.() || document.createElement("webview");
       webview.setAttribute("partition", "persist:moegirl");
       webview.setAttribute("useragent", cleanUa);
       webview.style.cssText =
@@ -2638,7 +2645,7 @@ function openMoegirlBrowserExtractModal(plugin, initialName, onExtracted, option
           "width:100%;height:480px;border:1px solid var(--background-modifier-border);border-radius:10px;overflow:hidden;background:var(--background-primary);position:relative;";
 
         const cleanUa = ensureMoegirlPartitionUserAgent();
-        webview = document.createElement("webview");
+        webview = getStandaloneHostBridge()?.createReferenceView?.() || document.createElement("webview");
         webview.setAttribute("partition", "persist:moegirl");
         webview.setAttribute("useragent", cleanUa);
         webview.style.cssText = "width:100%;height:100%;border:0;";
@@ -3326,8 +3333,15 @@ async function saveCharacterAvatarLocally(app, coverFolder, charId, remoteUrl) {
           ? app.vault.adapter.getBasePath()
           : "";
       if (!fs || !path || !vaultBase) return "";
-      const roxySrc = path.join(vaultBase, configDir, "plugins", "bangumi-manager", "assets", "roxy", "roxy_explain.png");
-      if (!fs.existsSync(roxySrc)) return "";
+      const roxySrcVault =
+        fs && path && vaultBase
+          ? path.join(vaultBase, configDir, "plugins", "bangumi-manager", "assets", "roxy", "roxy_explain.png")
+          : "";
+      const roxySrc =
+        roxySrcVault && fs.existsSync(roxySrcVault)
+          ? roxySrcVault
+          : resolveBundledPluginAssetAbsPath("assets/roxy/roxy_explain.png");
+      if (!roxySrc || !fs || !path || !vaultBase || !fs.existsSync(roxySrc)) return "";
       await noteManager.ensureVaultFolder(app, folder);
       const targetAbs = path.join(vaultBase, ...targetRel.split("/"));
       fs.mkdirSync(path.dirname(targetAbs), { recursive: true });

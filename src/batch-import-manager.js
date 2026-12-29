@@ -5,7 +5,7 @@ if (!Modal || !Notice) {
   throw new Error("主插件没有传入 Modal 或 Notice。");
 }
 
-const { tryRequireNode, isDesktopNodeAvailable, isMobileEnv, joinPosixPath } = require("./platform-env.js");
+const { tryRequireNode, isDesktopNodeAvailable, isMobileEnv, isStandaloneDesktop, joinPosixPath } = require("./platform-env.js");
 const { setSamplePreviewActive } = require("./onboarding-sample-service.js");
 var bangumiApi = require("./bangumi-api.js");
 var noteManager = require("./note-manager.js");
@@ -91,7 +91,9 @@ var BatchAnimeImportModal = class extends Modal {
     contentEl.createEl(
       "p",
       {
-        text: "\u4ECE Bangumi \u7528\u6237\u5217\u8868\u8BFB\u53D6\u52A8\u753B\uFF0C\u81EA\u52A8\u521B\u5EFA\u7B14\u8BB0\u3002\u53EF\u6309\u6536\u85CF\u65E5\u671F\u7B5B\u9009\uFF0C\u5E76\u6309 BGM \u4F5C\u54C1\u94FE\u63A5\u8DF3\u8FC7 Obsidian \u4E2D\u5DF2\u6709\u7684\u52A8\u753B\u3002"
+        text: isStandaloneDesktop()
+          ? "从 Bangumi 用户列表读取动画，自动创建笔记。可按收藏日期筛选，并按 BGM 作品链接跳过档案库中已有的动画。"
+          : "\u4ECE Bangumi \u7528\u6237\u5217\u8868\u8BFB\u53D6\u52A8\u753B\uFF0C\u81EA\u52A8\u521B\u5EFA\u7B14\u8BB0\u3002\u53EF\u6309\u6536\u85CF\u65E5\u671F\u7B5B\u9009\uFF0C\u5E76\u6309 BGM \u4F5C\u54C1\u94FE\u63A5\u8DF3\u8FC7 Obsidian \u4E2D\u5DF2\u6709\u7684\u52A8\u753B\u3002"
       }
     );
     const userLabel = contentEl.createEl(
@@ -205,7 +207,9 @@ var BatchAnimeImportModal = class extends Modal {
     skipCheckbox.type = "checkbox";
     skipCheckbox.checked = true;
     skipLabel.appendText(
-      " \u8DF3\u8FC7 Obsidian \u4E2D\u5DF2\u7ECF\u5B58\u5728\u7684\u52A8\u753B"
+      isStandaloneDesktop()
+        ? " 跳过档案库中已经存在的动画"
+        : " \u8DF3\u8FC7 Obsidian \u4E2D\u5DF2\u7ECF\u5B58\u5728\u7684\u52A8\u753B"
     );
     const dateLabel = contentEl.createEl(
       "p",
@@ -759,7 +763,7 @@ var BatchAnimeImportModal = class extends Modal {
     ) {
       this.addLog(
         status,
-        "\u8DF3\u8FC7 Obsidian \u4E2D\u5DF2\u6709\u52A8\u753B\uFF1A" +
+        (isStandaloneDesktop() ? "跳过档案库中已有动画：" : "\u8DF3\u8FC7 Obsidian \u4E2D\u5DF2\u6709\u52A8\u753B\uFF1A") +
         (item.title_cn ||
           item.title_jp ||
           item.link)

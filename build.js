@@ -157,6 +157,8 @@ function updateLatestCurrentSnapshot(distMain) {
     if (fs.existsSync("styles.css")) {
       fs.copyFileSync("styles.css", path.join(latestDir, "styles.css"));
     }
+    copyDirRecursiveSync(path.resolve("src"), path.join(latestDir, "src"));
+    copyDirRecursiveSync(path.resolve("assets", "reading08"), path.join(latestDir, "assets", "reading08"));
     const buf = fs.readFileSync(distMain);
     const sha12 = sha256Short(buf);
     const { human } = formatStamp(new Date());
@@ -165,7 +167,7 @@ function updateLatestCurrentSnapshot(distMain) {
       `清单版本: ${manifest.version || "unknown"}`,
       `更新时间: ${human}`,
       `当前最新构建产物: main.js (${Math.round(buf.length / 1024)} KB, SHA256前12位: ${sha12})`,
-      `用途说明: 用历史备份替换测试完旧版后，直接复制本目录下的 main.js 与 manifest.json 覆盖回 .obsidian\\plugins\\${manifest.id}\\ 即可恢复当前最新版。`,
+      `用途说明: 用历史备份替换测试完旧版后，复制本目录下的 main.js、manifest.json 和 assets/reading08 资源 覆盖回 .obsidian\\plugins\\${manifest.id}\\ 即可恢复当前最新版。`,
       "",
     ].join("\r\n");
     fs.writeFileSync(path.join(latestDir, "BACKUP-INFO.txt"), infoText, "utf8");
@@ -174,49 +176,183 @@ function updateLatestCurrentSnapshot(distMain) {
   }
 }
 
-backupPreBuildIfNeeded();
+function copyDirRecursiveSync(srcDir, destDir) {
+  if (!fs.existsSync(srcDir)) return 0;
+  fs.mkdirSync(destDir, { recursive: true });
+  let count = 0;
+  for (const it of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const s = path.join(srcDir, it.name);
+    const t = path.join(destDir, it.name);
+    if (it.isDirectory()) {
+      count += copyDirRecursiveSync(s, t);
+    } else if (it.isFile()) {
+      fs.copyFileSync(s, t);
+      count += 1;
+    }
+  }
+  return count;
+}
 
-const outputDirectory = path.resolve("dist");
+const DESKTOP_INDEX_HTML = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'">
+  <title>洛琪米 Roxymi</title>
+</head>
+<body>
+  <div id="bm-desktop-root"></div>
 
-fs.mkdirSync(outputDirectory, {
-  recursive: true
-});
+</body>
+</html>
+`;
 
-esbuild.build({
-  entryPoints: ["src/main.js"],
-  bundle: true,
-  platform: "node",
-  format: "cjs",
-  target: ["es2020"],
-  outfile: path.join(outputDirectory, "main.js"),
-  external: [
-    "obsidian",
-    "electron",
-    "fs",
-    "path"
-  ],
-  sourcemap: false,
-  minify: true,
-  treeShaking: true,
-  legalComments: "none",
-  logLevel: "info"
-}).then(() => {
-  const distMain = path.join(outputDirectory, "main.js");
-  fs.copyFileSync(
-    "manifest.json",
-    path.join(outputDirectory, "manifest.json")
+async function buildDesktopShell() {
+  const desktopAppDir = path.resolve("desktop", "app");
+  const desktopAssetsDir = path.resolve("desktop", "resources", "assets");
+  fs.mkdirSync(desktopAppDir, { recursive: true });
+  fs.mkdirSync(desktopAssetsDir, { recursive: true });
+
+  const outfile = path.join(desktopAppDir, "renderer.bundle.js");
+  await esbuild.build({
+    entryPoints: [path.resolve("src", "host", "desktop-host-entry.js")],
+    bundle: true,
+    loader: { ".glb": "binary", ".vrm": "binary" },
+    platform: "node",
+    format: "cjs",
+    target: ["es2020"],
+    outfile,
+    alias: {
+      obsidian: path.resolve("src", "host", "obsidian-shim.js")
+    },
+    external: [
+      "electron",
+      "fs",
+      "path",
+      "child_process",
+      "os",
+      "crypto",
+      "http",
+      "https",
+      "url",
+      "zlib",
+      "stream",
+      "events",
+      "util",
+      "buffer",
+      "net",
+      "tls",
+      "module"
+    ],
+    sourcemap: false,
+    minify: true,
+    treeShaking: true,
+    legalComments: "none",
+    logLevel: "info"
+  });
+
+  fs.writeFileSync(path.join(desktopAppDir, "index.html"), DESKTOP_INDEX_HTML, "utf8");
+  // Ship a fixed, hashed capsule instead of opening a writable temporary script.
+  const source = fs.readFileSync(path.resolve("src/game-floating-capsule-service.js"), "utf8");
+  const match = source.match(/const CAPSULE_WINDOW_HTML = String\.raw\x60([\s\S]*?<\/html>)\x60;/);
+  if (!match) throw Error("Missing capsule template");
+  let capsule = match[1].replace(/\r\n/g, "\n").replace('const { ipcRenderer } = require("electron");', 'const ipcRenderer = window.capsule;');
+  if (!capsule.includes('const ipcRenderer = window.capsule;')) throw Error("Missing capsule bridge");
+  const content = capsule.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const hash = crypto.createHash("sha256").update(content).digest("base64");
+  const csp = "script-src 'sha256-" + hash + "'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
+  capsule = capsule.replace("<head>", '<head>\n<meta http-equiv="Content-Security-Policy" content="' + csp + '">');
+  fs.writeFileSync(path.join(desktopAppDir,"capsule.html"), capsule, "utf8");
+
+  const bundledSubdirs = ["roxy", "roxy-chibi-sprites", "atelier-hd-pack", "reading08"];
+  let copiedFiles = 0;
+  for (const sub of bundledSubdirs) {
+    const srcSub = path.resolve("assets", sub);
+    const dstSub = path.join(desktopAssetsDir, sub);
+    if (fs.existsSync(dstSub)) {
+      fs.rmSync(dstSub, { recursive: true, force: true });
+    }
+    copiedFiles += copyDirRecursiveSync(srcSub, dstSub);
+  }
+  const windowIcons = path.resolve("desktop", "resources", "window-icons");
+  if (fs.existsSync(windowIcons)) copiedFiles += copyDirRecursiveSync(windowIcons, path.join(desktopAssetsDir, "window-icons"));
+  const guideDest = path.join(desktopAssetsDir, "guide");
+  if (fs.existsSync(guideDest)) {
+    fs.rmSync(guideDest, { recursive: true, force: true });
+  }
+  const iconAssets = ["app-icon-256.png", "app-icon.svg", "app-icon-mono.svg"];
+  for (const iconName of iconAssets) {
+    const iconSrc = path.resolve("desktop", "resources", iconName);
+    if (fs.existsSync(iconSrc)) {
+      fs.copyFileSync(iconSrc, path.join(desktopAssetsDir, iconName));
+      copiedFiles += 1;
+    }
+  }
+
+  const kb = Math.round(fs.statSync(outfile).size / 1024);
+  console.log(
+    "已完成独立桌面版构建：desktop/app/renderer.bundle.js (" +
+      kb +
+      " KB) + index.html + " +
+      copiedFiles +
+      " 个内置资源文件 (roxy, roxy-chibi-sprites, atelier-hd-pack)"
   );
-  fs.copyFileSync(
-    distMain,
-    path.resolve("main.js")
-  );
-  updateLatestCurrentSnapshot(distMain);
+}
 
-  const bytes = fs.statSync(distMain).size;
-  const kb = Math.round(bytes / 1024);
+const isDesktopBuild = process.argv.includes("--desktop");
 
-  console.log("已完成压缩单文件构建：dist/main.js & main.js & backups/latest-current (" + kb + " KB)");
-}).catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
+if (isDesktopBuild) {
+  buildDesktopShell().catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+} else {
+  backupPreBuildIfNeeded();
+
+  const outputDirectory = path.resolve("dist");
+
+  fs.mkdirSync(outputDirectory, {
+    recursive: true
+  });
+
+  esbuild.build({
+    entryPoints: ["src/main.js"],
+    bundle: true,
+    loader: { ".glb": "binary", ".vrm": "binary" },
+    platform: "node",
+    format: "cjs",
+    target: ["es2020"],
+    outfile: path.join(outputDirectory, "main.js"),
+    external: [
+      "obsidian",
+      "electron",
+      "fs",
+      "path"
+    ],
+    sourcemap: false,
+    minify: true,
+    treeShaking: true,
+    legalComments: "none",
+    logLevel: "info"
+  }).then(() => {
+    const distMain = path.join(outputDirectory, "main.js");
+    fs.copyFileSync(
+      "manifest.json",
+      path.join(outputDirectory, "manifest.json")
+    );
+    fs.copyFileSync(
+      distMain,
+      path.resolve("main.js")
+    );
+    updateLatestCurrentSnapshot(distMain);
+
+    const bytes = fs.statSync(distMain).size;
+    const kb = Math.round(bytes / 1024);
+
+    console.log("已完成压缩单文件构建：dist/main.js & main.js & backups/latest-current (" + kb + " KB)");
+  }).catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+}

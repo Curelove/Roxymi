@@ -1756,8 +1756,11 @@ function itemBgmScore(it) {
   return v !== null && v !== undefined && Number.isFinite(Number(v)) ? Number(v) : 0;
 }
 
-function itemUpdatedAt(it) {
+function itemUpdatedAt(it, ctx) {
   if (!it) return 0;
+  if (ctx && typeof ctx.getItemActivityTs === "function") {
+    return Number(ctx.getItemActivityTs(it)) || 0;
+  }
   return Number(it.updatedAt) || (it.file && it.file.stat && Number(it.file.stat.mtime)) || 0;
 }
 
@@ -1885,6 +1888,8 @@ function buildRecentWatchLens(items, events, ctx) {
     const k = String(it.key || it.filePath || it.id || itemTitle(it));
     itemByKey.set(k, it);
     itemByKey.set(itemTitle(it), it);
+    if (it.subjectId) itemByKey.set(String(it.subjectId), it);
+    if (it.file && it.file.path) itemByKey.set(String(it.file.path), it);
   }
 
   const pushDayItem = (day, it) => {
@@ -1913,18 +1918,18 @@ function buildRecentWatchLens(items, events, ctx) {
       weight = Math.max(1, Number(ev.delta) || 1);
     }
     counts.set(key, (counts.get(key) || 0) + weight);
-    const matched = ev.item || itemByKey.get(String(ev.itemKey || ev.title || ""));
+    const matched = ev.item || itemByKey.get(String(ev.key || ev.itemKey || ev.title || ""));
     if (matched) pushDayItem(key, matched);
   }
 
-  for (const it of items) {
-    const ts = itemUpdatedAt(it);
-    if (!ts) continue;
-    const d = new Date(ts);
-    if (Number.isNaN(d.getTime())) continue;
-    const key = fmtDayKey(d);
-    pushDayItem(key, it);
-    if (counts.size === 0) {
+  if (counts.size === 0) {
+    for (const it of items) {
+      const ts = itemUpdatedAt(it, ctx);
+      if (!ts) continue;
+      const d = new Date(ts);
+      if (Number.isNaN(d.getTime())) continue;
+      const key = fmtDayKey(d);
+      pushDayItem(key, it);
       counts.set(key, (counts.get(key) || 0) + Math.max(1, Math.min(3, Number(it.watchedEpisodes) || 1)));
     }
   }
@@ -2040,9 +2045,9 @@ function buildRecentWatchLens(items, events, ctx) {
   }
 
   const recentTitles = items
-    .filter((it) => (it.state === "在看" || it.state === "已看") && (itemUpdatedAt(it) || Number(it.watchedEpisodes) > 0))
+    .filter((it) => (it.state === "在看" || it.state === "已看") && (itemUpdatedAt(it, ctx) || Number(it.watchedEpisodes) > 0))
     .slice()
-    .sort((a, b) => itemUpdatedAt(b) - itemUpdatedAt(a))
+    .sort((a, b) => itemUpdatedAt(b, ctx) - itemUpdatedAt(a, ctx) || (Number(b.watchedEpisodes) || 0) - (Number(a.watchedEpisodes) || 0))
     .slice(0, 4);
 
   return h("div.bm8-lens-card", [
@@ -2146,7 +2151,7 @@ function buildWatchingProgressLens(items, ctx) {
       const ra = (Number(a.watchedEpisodes) || 0) / estimateTotalEpisodes(a);
       const rb = (Number(b.watchedEpisodes) || 0) / estimateTotalEpisodes(b);
       if (Math.abs(rb - ra) > 0.04) return rb - ra;
-      return itemUpdatedAt(b) - itemUpdatedAt(a);
+      return itemUpdatedAt(b, ctx) - itemUpdatedAt(a, ctx);
     })
     .slice(0, 6);
 
@@ -2429,7 +2434,7 @@ function buildTasteProfileLens(items, ctx, subTabState) {
   const completed = items.filter((it) => it.state === "已看");
   const monthItemsMap = new Map();
   for (const it of completed) {
-    const ts = it.completedAt || itemUpdatedAt(it);
+    const ts = it.completedAt || itemUpdatedAt(it, ctx);
     if (!ts) continue;
     const d = new Date(ts);
     if (Number.isNaN(d.getTime())) continue;

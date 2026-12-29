@@ -1,9 +1,9 @@
 {
   "id": "bangumi-manager",
-  "name": "Bangumi 追番管理器",
-  "version": "1.1.2",
+  "name": "洛琪米 · Roxymi",
+  "version": "1.2.0-beta.1",
   "minAppVersion": "1.4.0",
-  "description": "面向 Obsidian 全平台（桌面与移动端）的私人追番与多维典藏馆插件：集三场景焦点追番台、暗室统计画像、四站评分对比、3D 双视图原画展厅、2.5D 美术馆转角三态画册、角色等身标尺、原声黑胶手帖、游戏多源典藏、观片手札帧级空降、漫猫单集唯一 RSS 与洛琪希动态伴读于一体。",
+  "description": "追番、补番、写手札，管理本地剧集与收藏。支持 Bangumi 同步、RSS 订阅和三维档案馆。原名 Bangumi Manager。",
   "author": "苦惹爱",
   "isDesktopOnly": false
 }
