@@ -99,6 +99,7 @@ class StandaloneDesktopController {
       await this.showOnboarding({ canReturn: false });
     }
 
+    try { require("./desktop-opening").playOpening(this.rootEl,this); } catch (_) { this.rootEl.querySelector(".rx-opening")?.remove(); }
     globalThis.__BM_DESKTOP_CTRL__ = this;
     this._scheduleBackgroundUpdateCheck();
   }

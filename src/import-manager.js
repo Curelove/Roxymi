@@ -454,6 +454,7 @@ const SingleAnimeImportModal = class extends Modal {
       }
       const sourceId = this.activeSource;
       const searchSeq = (this._searchSeq = (this._searchSeq || 0) + 1);
+      this._selectSeq = (this._selectSeq || 0) + 1;
       searchButton.disabled = true;
       searchButton.textContent = "正在搜索……";
       resultList.empty();
@@ -564,6 +565,7 @@ const SingleAnimeImportModal = class extends Modal {
         });
         resultList.appendChild(foldHandleWrap);
       } catch (error) {
+        if (searchSeq !== this._searchSeq) return;
         console.error("动画搜索失败:", error);
         resultList.createEl("p", {
           text: `搜索失败（${error?.message || "网络超时"}），可以尝试切换其他动画源或检查网络连接：`
@@ -578,14 +580,16 @@ const SingleAnimeImportModal = class extends Modal {
           };
         });
       } finally {
-        searchButton.disabled = false;
-        syncSourceUi();
+        if (searchSeq === this._searchSeq) {
+          searchButton.disabled = false;
+          syncSourceUi();
+        }
       }
     };
 
     searchButton.onclick = search;
     keywordInput.onkeydown = (event) => {
-      if (event.key === "Enter") {
+      if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) {
         search();
       }
     };

@@ -68,6 +68,7 @@ class SettingsCenterModal extends Modal {
       text: this.controller?.getVaultDisplayName?.() || "当前档案库"
     });
 
+    this._mountSearch(topbar);
     const body = shell.createDiv("bm-sc-body");
 
     // Left Navigation Rail — 按用户直觉组织为「档案库 / 功能与外观 / 工具、更新与关于」
@@ -103,6 +104,7 @@ class SettingsCenterModal extends Modal {
     makeIcon(this._pluginNavBtn, "settings");
     this._pluginNavBtn.createSpan({ text: "全部功能与外观" });
     this._pluginNavBtn.addEventListener("click", () => {
+      this.plugin?._settingTab?._desktopSettingsIndex?.selectChapter("");
       this._activeChapterTitle = "";
       this.setActivePane("plugin");
       if (this._stageEl) this._stageEl.scrollTop = 0;
@@ -151,6 +153,12 @@ class SettingsCenterModal extends Modal {
     this._creditsNavBtn.createSpan({ text: "上游开源项目与灵感致谢" });
     this._creditsNavBtn.addEventListener("click", () => this._jumpToChapter("上游开源项目与灵感致谢"));
 
+    this._supportNavBtn=railScroll.createEl("button",{type:"button",cls:"bm-sc-nav-btn"});
+    this._supportNavBtn.dataset.settingsPaneBtn="support";
+    makeIcon(this._supportNavBtn,"coffee");
+    this._supportNavBtn.createSpan({text:"支持作者"});
+    this._supportNavBtn.addEventListener("click",()=>this.setActivePane("support"));
+
     const railFooter = rail.createDiv("bm-sc-rail-footer");
     this._modeFooterEl = railFooter.createSpan({ text: "" });
     railFooter.createSpan({ text: `v${manifest.version || "1.1.2"}` });
@@ -162,8 +170,15 @@ class SettingsCenterModal extends Modal {
       this._windowPaneEl = this._stageEl.createDiv("bm-sc-desktop-pane");
       renderWindowPreferences(this._windowPaneEl, this.controller);
     }
+    this._supportPaneEl = this._stageEl.createDiv("bm-sc-desktop-pane");
+    this._supportPaneEl.hidden = true;
     this._updatesPaneEl = this._stageEl.createDiv("bm-sc-desktop-pane");
     this._pluginPaneEl = this._stageEl.createDiv("vertical-tab-content bm-desktop-settings-host");
+    this._pluginPaneEl.addEventListener("bm-sc-task-changed",()=>{
+      this._activeChapterTitle = "";
+      this._stageEl.scrollTop = 0;
+      this._updateNavActiveClasses();
+    });
 
     this._renderVaultPane();
     this._renderUpdatesPane();
@@ -181,6 +196,8 @@ class SettingsCenterModal extends Modal {
         self._syncStageScrollPadding();
         return res;
       };
+      tab._savedFocusSectionKey = "all";
+      tab._savedFocusIntentKey = "all";
       tab.display();
     } else {
       this._pluginPaneEl.createDiv({ text: "设置面板尚未初始化。" });
@@ -239,8 +256,16 @@ class SettingsCenterModal extends Modal {
   }
 
   setActivePane(paneId) {
-    const normalized = paneId === "window" && this._windowPaneEl ? "window" : paneId === "vault" || paneId === "desktop" ? "vault" : paneId === "updates" ? "updates" : "plugin";
+    const normalized = paneId === "support" ? "support" : paneId === "window" && this._windowPaneEl ? "window" : paneId === "vault" || paneId === "desktop" ? "vault" : paneId === "updates" ? "updates" : "plugin";
     this.activePane = normalized;
+    if(this._supportPaneEl){
+      this._supportPaneEl.hidden=normalized!=="support";
+      this._supportNavBtn.classList.toggle("is-active",normalized==="support");
+      if(normalized==="support"){
+        require("../author-support").renderSupport(this._supportPaneEl,url=>this.controller.bridge.openExternal(url));
+        this._stageEl.scrollTop=0;
+      }
+    }
     if (this._windowPaneEl) this._windowPaneEl.hidden = normalized !== "window";
     if (this._vaultPaneEl) this._vaultPaneEl.hidden = this.activePane !== "vault";
     if (this._updatesPaneEl) this._updatesPaneEl.hidden = this.activePane !== "updates";
@@ -406,11 +431,141 @@ class SettingsCenterModal extends Modal {
     }
   }
 
-  _jumpToChapter(title) {
+  _mountSearch(topbar) {
+    const doc = topbar.ownerDocument;
+    const host = topbar.createDiv("bm-sc-search");
+    makeIcon(host,"search");
+    const input = host.createEl("input",{type:"search",placeholder:"搜索设置"});
+    input.setAttribute("aria-label","搜索设置");
+    input.setAttribute("autocomplete","off");
+    input.setAttribute("role","combobox");
+    input.setAttribute("aria-autocomplete","list");
+    const list = host.createDiv("bm-sc-search-list");
+    list.id = "bm-sc-choices-" + Date.now();
+    list.setAttribute("role","listbox");
+    input.setAttribute("aria-controls",list.id);
+    let active = -1;
+    const dismiss = () => {
+      this.shouldCloseOnEscape = true;
+      list.hidden = true;
+      input.setAttribute("aria-expanded","false");
+      input.removeAttribute("aria-activedescendant");
+      active = -1;
+    };
+    dismiss();
+    const choose = target => {
+      input.value = "";
+      dismiss();
+      let row = target.el;
+      if (target.pane) {
+        this.setActivePane(target.pane);
+        if (!row?.isConnected) row = this._stageEl.querySelector('.bm-sc-desktop-pane:not([hidden])');
+      } else {
+        this._jumpToChapter(target.chapter, true);
+      }
+      if (!row?.isConnected) return;
+      const details = row.closest("details");
+      if (details) details.open = true;
+      this._scrollStageToTarget(row);
+      if (row===this._pluginPaneEl.querySelector(".setting-item") && this.plugin?.settings?.mode==="lazy"){
+        row.querySelector("select")?.focus({preventScroll:true});
+      } else {
+        row.setAttribute("tabindex","-1");
+        row.focus({preventScroll:true});
+      }
+      row.classList.add("bm-sc-found");
+      setTimeout(()=>row.classList.remove("bm-sc-found"),1800);
+    };
+    const highlight = i => {
+      const choices = list.querySelectorAll('[role="option"]');
+      if (!choices.length) return;
+      active = (i+choices.length)%choices.length;
+      choices.forEach((el,n)=>el.setAttribute("aria-selected",String(active===n)));
+      const current = choices[active];
+      input.setAttribute("aria-activedescendant",current.id);
+      current.scrollIntoView({block:"nearest"});
+    };
+    const refresh = () => {
+      const q = input.value.trim().toLowerCase();
+      list.empty();
+      dismiss();
+      if (!q) return;
+      const index = this.plugin?._settingTab?._desktopSettingsIndex;
+      const hits = index ? index.search(q) : [];
+      const add = (name, chapter, pane, el, aliases="") => {
+        const text = (name+" "+chapter+" "+aliases).toLowerCase();
+        if (name && q.split(/\s+/).every(t=>text.includes(t))) {
+          hits.push({name,chapter,pane,el,score:name.toLowerCase().includes(q) ? 160 : 95});
+        }
+      };
+      add("管理档案库","档案库","vault",this._vaultPaneEl,"切换库 最近访问 目录 仓库");
+      add("支持作者","关于","support",this._supportPaneEl,"微信 支付宝 爱发电 赞助 神龛");
+      add("检查更新","软件版本与更新","updates",this._updatesPaneEl,"自动下载 版本升级 忽略更新 启动检查");
+      if(this._windowPaneEl) add("图标与托盘","窗口","window",this._windowPaneEl,"最小化 关闭到托盘 启动时最小化");
+      for(const [pane,root] of [["window",this._windowPaneEl],["updates",this._updatesPaneEl]]) {
+        root?.querySelectorAll(".bm-sc-pref-label").forEach(label=>{
+          const row=label.closest(".bm-win-behavior,.bm-sc-pref-row");
+          if (row) add(label.textContent.trim(),pane==="window"?"图标与托盘":"软件版本与更新",pane,row);
+        });
+      }
+      if(!index){
+        let title="";
+        for(const el of this._pluginPaneEl.children){
+          if(el.tagName==="H3") title=el.textContent.trim();
+          if (el.classList.contains("setting-item")) add(el.querySelector(".setting-item-name")?.textContent.trim(),title,"",el);
+        }
+        if (hits.length===0 && this.plugin?.settings?.mode==="lazy") {
+          const modeRow=this._pluginPaneEl.querySelector(".setting-item");
+          if (modeRow) hits.push({name:"切换至专业模式可查找更多设置",chapter:"使用模式",el:modeRow,score:0});
+        }
+      }
+      this.shouldCloseOnEscape = false;
+      list.hidden=false;
+      input.setAttribute("aria-expanded","true");
+      if (!hits.length) {
+        list.createDiv({cls:"bm-sc-missing",text:index?"没有匹配的设置，请换个关键词。":"快速开始里未找到，切到专业模式可查看全部设置。"});
+        return;
+      }
+      hits.sort((a,b)=>b.score-a.score).forEach((hit,n)=>{
+        const option=list.createDiv("bm-sc-search-row");
+        option.id=list.id+"-"+n;
+        option.setAttribute("role","option");
+        option.createSpan({text:hit.name});
+        option.createEl("small",{text:hit.chapter});
+        option.addEventListener("mousedown",e=>e.preventDefault());
+        option.addEventListener("click",()=>choose(hit));
+      });
+      highlight(0);
+    };
+    input.addEventListener("input",refresh);
+    input.addEventListener("focus",refresh);
+    input.addEventListener("keydown",ev=>{
+      if (ev.isComposing || list.hidden) return;
+      if (ev.key==="Escape") {input.value="";dismiss()}
+      else if (ev.key==="ArrowDown") highlight(active+1);
+      else if (ev.key==="ArrowUp") highlight(active-1);
+      else if (ev.key==="Enter") list.querySelector('[aria-selected="true"]')?.click();
+      else return;
+      ev.preventDefault();ev.stopPropagation();
+    });
+    host.addEventListener("focusout",ev=>{if (!host.contains(ev.relatedTarget)) dismiss()});
+    this.modalEl.addEventListener("keydown",ev=>{
+      if ((ev.ctrlKey||ev.metaKey)&&ev.key.toLowerCase()==="f") {
+        ev.preventDefault();ev.stopPropagation();input.focus();input.select();
+      }
+    });
+  }
+
+  _jumpToChapter(title, fromSearch = false) {
     this._activeChapterTitle = title;
     this.setActivePane("plugin");
     const tab = this.plugin?._settingTab;
-    if (tab && (tab._savedFocusTargetAnchor || tab._savedSpotlightQuery || tab._savedFocusSectionKey !== "all" || tab._savedFocusIntentKey !== "all")) {
+    if (tab?._desktopSettingsIndex) {
+      tab._desktopSettingsIndex.selectChapter(title);
+      this._stageEl.scrollTop = 0;
+      this._updateNavActiveClasses();
+      if (fromSearch) return;
+    } else if (tab && (tab._savedFocusTargetAnchor || tab._savedSpotlightQuery || (tab._savedFocusSectionKey && tab._savedFocusSectionKey !== "all") || (tab._savedFocusIntentKey && tab._savedFocusIntentKey !== "all"))) {
       tab._savedFocusTargetAnchor = "";
       tab._savedSpotlightQuery = "";
       tab._savedFocusSectionKey = "all";
@@ -672,6 +827,9 @@ class SettingsCenterModal extends Modal {
     }
     const tab = this.plugin?._settingTab;
     if (tab) {
+      tab._desktopSettingsIndex = null;
+      tab._savedFocusSectionKey = "all";
+      tab._savedFocusIntentKey = "all";
       if (this._origTabDisplay) {
         tab.display = this._origTabDisplay;
         this._origTabDisplay = null;

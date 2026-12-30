@@ -16,7 +16,8 @@ test('cover, progress, content and notes are separate; no leaked YAML, image ref
 test('imported names, duplicate handling and four interruptible reactions on actual transforms',()=>{
  const root=new T.Group(),names=['head','upper_armR','lower_armR','handR','upper_armL'];
  for(const name of names){const b=new T.Bone();b.name=name;root.add(b)}
- const rig=createPerformance(false);
+ const samples=[.1,.7,.83,.98];
+ const rig=createPerformance(false,()=>samples.shift());
  assert.equal(rig.bind(root).length,5);
  const head=root.children[0],wrist=root.children[3],old=head.quaternion.clone();
  let delta=0,moved=0;const moods=[];

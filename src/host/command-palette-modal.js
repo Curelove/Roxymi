@@ -275,7 +275,7 @@ class DesktopCommandPaletteModal extends Modal {
     if (q && Array.isArray(this.animeItems) && this.animeItems.length > 0) {
       for (const it of this.animeItems) {
         const hay = `${it.name || ""} ${it.japaneseName || ""} ${it.studio || ""} ${it.year || ""}`.toLowerCase();
-        if (hay.includes(q)) {
+        if (hay.includes(q) || require("../animation-title-search.js").matchesTitle(it, q)) {
           matchedAnime.push({
             group: "馆内番剧直达",
             icon: "book-open",

@@ -152,49 +152,48 @@ function getNetabaUrl(url) {
   const subjectId = getSubjectId(url);
   return subjectId ? "https://netaba.re/subject/" + subjectId : "";
 }
+const { searchByTitle, aliasesFromSubject, rankSubjects } = require("./animation-title-search.js");
+
+async function lookupAnimeTitles(keyword, timeout) {
+  const resp = await requestWithLogicalTimeout({
+    url: "https://api.bgm.tv/v0/search/subjects?limit=15",
+    method: "POST",
+    headers: { ...BGM_API_HEADERS, "Content-Type": "application/json" },
+    body: JSON.stringify({ keyword, filter: { type: [2] } }),
+    throw: false
+  }, timeout);
+  if (!resp || resp.status < 200 || resp.status >= 300) {
+    throw Object.assign(new Error("Bangumi 搜索暂时不可用"), { status: resp?.status });
+  }
+  const json = resp.json || (resp.text && JSON.parse(resp.text));
+  if (!Array.isArray(json?.data)) throw new Error("Bangumi 搜索数据不可用");
+  return json.data;
+}
+
+function asAnimeResult({ item, alias }) {
+  const cn = cleanText(item.name_cn);
+  const jp = cleanText(item.name);
+  const date = cleanText(item.date || item.air_date);
+  const score = Number(item.rating?.score);
+  return {
+    title: cn || jp || ("Subject " + item.id),
+    description: [
+      alias && "别名「" + alias + "」", cn && jp && cn !== jp && jp,
+      date && date + " 开播", Number.isFinite(score) && score > 0 && "BGM " + score.toFixed(1)
+    ].filter(Boolean).join(" / "),
+    url: "https://bgm.tv/subject/" + item.id
+  };
+}
+
 async function searchBangumi(keyword) {
   const cleanKw = String(keyword || "").trim();
   if (!cleanKw) return [];
-
-  // Tier 1: Official Bangumi v0 Search API (fast, cookie-free, immune to chii_searchDateLine redirect on Desktop & Mobile)
   try {
-    const resp = await requestWithLogicalTimeout({
-      url: "https://api.bgm.tv/v0/search/subjects?limit=15",
-      method: "POST",
-      headers: Object.assign({}, BGM_API_HEADERS, {
-        "Content-Type": "application/json"
-      }),
-      body: JSON.stringify({
-        keyword: cleanKw,
-        filter: { type: [2] }
-      }),
-      throw: false
-    }, 6000);
-    if (resp && resp.status >= 200 && resp.status < 300) {
-      const json = resp.json || (resp.text ? JSON.parse(resp.text) : null);
-      const listData = Array.isArray(json && json.data) ? json.data : [];
-      if (listData.length > 0) {
-        return listData
-          .filter((item) => item && item.id)
-          .map((item) => {
-            const cn = cleanText(item.name_cn || "");
-            const jp = cleanText(item.name || "");
-            const title = cn || jp || ("Subject " + item.id);
-            const descParts = [];
-            if (cn && jp && cn !== jp) descParts.push(jp);
-            if (item.date) descParts.push(cleanText(item.date) + " 开播");
-            if (item.rating && Number.isFinite(Number(item.rating.score)) && Number(item.rating.score) > 0) {
-              descParts.push("BGM " + Number(item.rating.score).toFixed(1));
-            }
-            return {
-              title,
-              description: descParts.join(" / "),
-              url: "https://bgm.tv/subject/" + item.id
-            };
-          });
-      }
-    }
-  } catch (_) {}
+    const matches = await searchByTitle(cleanKw, lookupAnimeTitles);
+    if (matches.length) return matches.slice(0, 15).map(asAnimeResult);
+  } catch (err) {
+    if (err?.status === 429) throw new Error("Bangumi 搜索请求过多，请稍后再试。");
+  }
 
   // Tier 2: Bangumi legacy JSON search API
   try {
@@ -207,19 +206,8 @@ async function searchBangumi(keyword) {
     if (legacyResp && legacyResp.status >= 200 && legacyResp.status < 300) {
       const legacyJson = legacyResp.json || (legacyResp.text ? JSON.parse(legacyResp.text) : null);
       const legacyList = Array.isArray(legacyJson && legacyJson.list) ? legacyJson.list : [];
-      if (legacyList.length > 0) {
-        return legacyList
-          .filter((item) => item && item.id)
-          .map((item) => {
-            const cn = cleanText(item.name_cn || "");
-            const jp = cleanText(item.name || "");
-            return {
-              title: cn || jp || ("Subject " + item.id),
-              description: [cn && jp && cn !== jp ? jp : "", item.air_date ? cleanText(item.air_date) + " 开播" : ""].filter(Boolean).join(" / "),
-              url: "https://bgm.tv/subject/" + item.id
-            };
-          });
-      }
+      const matched = rankSubjects(cleanKw, legacyList);
+      if (matched.length) return matched.slice(0, 15).map(asAnimeResult);
     }
   } catch (_) {}
 
@@ -617,6 +605,7 @@ async function getAnimeDetail(url) {
     subjectId,
     CN: finalCn,
     JP: finalJp,
+    titleAliases: aliasesFromSubject(v0Data),
     fileName: finalCn,
     type: (htmlInfo && htmlInfo.type) || v0Type,
     rating: pickValid(htmlInfo && htmlInfo.rating, v0Score, "\u672A\u77E5"),

@@ -85,21 +85,21 @@ vec4 archiveFace(sampler2D src,vec2 uv){
    float vowel=readingSpeech.x,rounded=readingSpeech.y;
    p.y+=mix(readingExpression.w,-1.18,readingPower)*(x*x*3.8-1.)*(1.-smoothstep(.86,1.4,x))*(1.-smoothstep(6.,15.,abs(p.y-391.)));
    paint=texture2D(src,p/640.);
-   if(vowel>.001)paint.rgb=chantLips(paint.rgb,p,vowel,rounded);
+   if(vowel>.001)paint.rgb=chantLips(src,paint.rgb,p,vowel,rounded);
  }
  return paint;
 }`;
-function createPerformance(reduced){
+function createPerformance(reduced,random=Math.random){
  const spell=createIncantation(reduced),face=createExpression();
  let t=0,delay=2.6,start=-1,attention=0,interest=0,eye=0,down=0,tilt=0,yaw=0,roll=0,smile=0,nod=0;
  let phase=0,value=0,kind=0,last=null,wind=0,amplitude=0;
  let gaze=null;
  const boneGaze={value:0};
  const expression={value:new T.Vector4()},focus={value:0};
- let mood=0,moment=0,sequence=0,readClock=0,rx=0,ry=0,rz=0;
+ let mood=0,moment=0,readClock=0,rx=0,ry=0,rz=0;
  function respond(correct){
   if(reduced)return;
-  mood=correct?[1,3,2,4][sequence++%4]:-1;
+  mood=correct?require("./reading-leisure.js").reaction(mood,random):-1;
   moment=0;interest=1.6;
   if(mood===2)request(1);
   if(mood===4)request(2)
@@ -133,15 +133,15 @@ function createPerformance(reduced){
   t+=dt;
   spell.advance(dt);
   if(phase>0){
-   phase=Math.min(1,phase+dt/[1.72,1.38,2.04][kind]);
-   const end=[.48,.37,.56][kind],k=phase<end?phase/end:(1-phase)/(1-end);
-   value=[1,.57,.84][kind]*smooth(k);
+   phase=Math.min(1,phase+dt/[1.72,1.38,2.04,1.38][kind]);
+   const end=[.48,.37,.56,.36][kind],k=phase<end?phase/end:(1-phase)/(1-end);
+   value=[1,.57,.84,.27][kind]*smooth(k);
    wind=Math.sin(phase*Math.PI*2)*value;
    if(phase>=1){phase=0;value=0;if(last!==null){const pending=last;last=null;request(pending)}}
   }
   return value
  }
- function tick(dt,desk,dir,pan,quiz,target){
+ function tick(dt,desk,dir,pan,quiz,target,rest={},reading=false){
   interest=Math.max(0,interest-dt);nod=Math.max(0,nod-dt);
   if(spell.phase){delay=t+2.1}
   if(t>=delay){start=t;delay=t+2.7+1.65*(.5+.5*Math.sin(t*4.2))}
@@ -176,6 +176,16 @@ function createPerformance(reduced){
    tiltGoal=clamp(elevation*.68+(active?.053:.065),.022,.173-.079*soft)*(1-free)-.037*free;
    focus.value=approach(focus.value,1-.91*free,4,k)
   }else focus.value=approach(focus.value,quiz?.87:.28,4,k);
+  const study=rest.read||0,drowsy=rest.sleep||0,pause=rest.stretch||0;
+  if(study||drowsy||pause){
+   const r=study+drowsy+pause;
+   fx=fx*(1-r)+study*(.71+.36*(scanning-.5))-.25*drowsy-.59*pause;
+   fy=fy*(1-r)+study*.94+.51*drowsy-.27*pause;
+   yawGoal=yawGoal*(1-r)+study*.33-.128*drowsy-.22*pause;
+   tiltGoal=tiltGoal*(1-r)+study*.093+.15*drowsy-.076*pause;
+   focus.value=approach(focus.value,.92*study+.08,7,k)
+  }
+  if(reading){fx=-.58;fy=.77;yawGoal=-.202;tiltGoal=.146}
   eye=approach(eye,fx,16,k);down=approach(down,fy,13,k);
   attention=approach(attention,tracking?1:0,tracking?4.8:1.4,k);
   yaw=approach(yaw,yawGoal,4.6,k);
@@ -183,9 +193,10 @@ function createPerformance(reduced){
   roll=approach(roll,desk*(-.046+.077*attention),4,k);
   smile=approach(smile,nod>.45?.94:gesture*(mood>0?1:-.56),6,k);
   face.tick(dt,spell.eyelid,smile,reduced);
-  expression.value.set(eye,down,Math.max(blink,spell.eyelid),smile);
+  expression.value.set(eye,down,Math.max(blink,spell.eyelid,rest.lid||0),smile);
   // Keep the painting fixed on the moving mesh. At closure the eyelid
   // covers the iris, so release its deformation before it crosses the lash.
+  if(rest.sigh)spell.speech.value.set(.46*rest.sigh,.57*rest.sigh);
   driveGaze();
   amplitude=approach(amplitude,dir,5,k);
   for(const [b,base,name] of bones){
@@ -195,7 +206,7 @@ function createPerformance(reduced){
    if(name==='head'){
     dx=tilt+.011*Math.sin(t*1.62)+.048*Math.sin((1-nod)*Math.PI*2)*nod;
     dy=yaw+.016*idle;dz=roll+.012*Math.sin(t*.81)+.014*wind;
-    dx+=rx+spell.nod;dy+=ry;dz+=rz
+    dx+=rx+spell.nod+.049*(rest.sigh||0);dy+=ry;dz+=rz-.136*drowsy-.042*study+.071*pause
    }else if(name==='upper_arm.R'){dz=(kind===1?-.064:kind===2?.067:0)*value}
    else if(name==='lower_arm.R'){
     dy=(kind===1?.155:kind===2?-.21:-.059)*wind;

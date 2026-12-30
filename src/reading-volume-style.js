@@ -1,7 +1,13 @@
 "use strict";
 module.exports=`
 .bm-orrery .orr-volume{display:none}
-.bm-orrery.orr-reading>:not(canvas):not(.orr-volume):not(style){display:none!important}
+.bm-orrery.orr-reading>:not(canvas):not(.orr-volume):not(style){visibility:hidden;opacity:0!important;pointer-events:none!important;transition:opacity .24s ease,visibility 0s linear .24s}
+.bm-orrery.orr-reading .orr-blurb .orr-book{opacity:0!important}
+.bm-orrery.orr-reading .orr-volume{animation:orr-vol-enter .34s ease-out both}
+.bm-orrery.orr-returning .orr-blurb .orr-book{animation:orr-vol-return .52s ease both}
+@keyframes orr-vol-return{0%,73%{opacity:0}100%{opacity:1}}
+@keyframes orr-vol-enter{from{opacity:0}to{opacity:1}}
+@media(prefers-reduced-motion:reduce){.bm-orrery .orr-volume{animation:none!important}}
 .bm-orrery.orr-reading .orr-volume{display:flex;position:absolute;inset:0;flex-direction:column;justify-content:space-between;align-items:center;pointer-events:none}
 .bm-orrery.orr-reading canvas{cursor:pointer}
 .bm-orrery :is(.orr-vbar,.orr-vfoot){display:flex;align-items:center;gap:16px;pointer-events:auto;background:#142038ec;color:#fff4d9;border:1px solid #b59a673d}

@@ -50,10 +50,53 @@ function createWaterPose(root) {
   for(const [node,q] of saved)node.quaternion.copy(q);
   active=false
  }
- function pose(chant,strong){
-  if(!chant&&!strong)return;
+ const index=b("index_distalL"),finger=local(index).sub(local(L.hand)),up=V(0,1,0);
+ function casual(idle){
+  const read=idle.read,rest=idle.sleep,stretch=idle.stretch,n=read+rest+stretch;
+  const t=idle.time;
+  chest.quaternion.multiply(Q().setFromEuler(new T.Euler(
+   .049*read+.032*rest+.037*idle.sigh-.042*stretch,
+   .103*read-.089*stretch,-.036*read-.064*rest+.041*stretch
+  )));
+  if(rest||stretch){
+   // Tilt the entire gripping hand. The staff remains parented to the grip.
+   const direction=V(-.58,1,-.065).normalize();
+   const rotation=Q().setFromUnitVectors(axis,direction);
+   const grip=V(-.278,.851,.263).sub(handle.clone().applyQuaternion(rotation));
+   reach(R,grip,rotation.multiply(R.hq),V(-1,-.84,-.4),rest*.87+stretch*.28)
+  }
+  if(read||rest){
+   const touch=read?V(-.55,.383,.79).normalize():V(-.396,.907,.131).normalize();
+   const spin=Q().setFromAxisAngle(touch,read?-.43:-.67);
+   const turn=spin.multiply(Q().setFromUnitVectors(finger.clone().normalize(),touch));
+   const lift=Math.sin(t*2.94+.6);
+   const tip=read?V(.212+.036*Math.sin(t*1.7),1.239+.021*lift,.352-.038*idle.turn):V(.074,1.408-.014*idle.sigh,.132);
+   const wrist=tip.sub(finger.clone().applyQuaternion(turn));
+   const gain=read?read*(1-.22*idle.turn):rest;
+   reach(L,wrist,turn.multiply(L.hq),V(1,-.91,.06),gain);
+   for(let i=0;i<digits.length;i++){
+    const [node,other]=digits[i];
+    const fingerIndex=Math.floor(i/3);
+    const curl=rest*(fingerIndex===1?.25:.58)+read*(fingerIndex===1?.045: .23+.048*lift);
+    node.quaternion.slerp(reflect(other.quaternion),curl)
+   }
+  }
+ }
+ function pose(chant,strong,idle,choosing=0){
+  const casualPose=idle&&(idle.read||idle.sleep||idle.stretch);
+  if(!chant&&!strong&&!casualPose&&!choosing)return;
   active=true;
   for(const [node,q] of saved)q.copy(node.quaternion);
+  if(casualPose)casual(idle);
+  if(choosing){
+   const w=windowed(choosing,0,.27,.53,.9),s=ease(choosing,.19,.59);
+   const direction=V(-.036-.32*s,1,-.037+.07*s).normalize();
+   const turn=Q().setFromUnitVectors(axis,direction);
+   const grip=V(-.261-.047*s,1.001-.045*s,.218+.083*s).sub(handle.clone().applyQuaternion(turn));
+   reach(R,grip,turn.multiply(R.hq),V(-.9,-.98,-.4),w);
+   chest.quaternion.multiply(Q().setFromEuler(new T.Euler(0,-.14*w,.05*w)))
+  }
+  if(!chant&&!strong)return;
   const t=strong||chant;
   const hold=windowed(t,.015,strong?.344:.313,strong?.69:.647,.997);
   const release=strong?ease(t,.3,.62):0,wind=strong?windowed(t,.05,.32,.394,.77):0;

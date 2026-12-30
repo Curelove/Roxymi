@@ -309,6 +309,7 @@ async function fetchSeasonalAnimeFromBangumi(plugin, yearNum, seasonMonth = "10"
         return {
           id: String(s.id || ""),
           name: String(s.name_cn || s.name || "").trim(),
+          titleAliases: require("./animation-title-search.js").aliasesFromSubject(s),
           originalName: String(s.name || "").trim(),
           date: String(s.date || range.start).trim(),
           score: s.rating && Number(s.rating.score) > 0 ? Number(s.rating.score) : null,
@@ -1701,7 +1702,7 @@ function renderSeasonalDiscoveryRadarDrawer(plugin, parentContainer, items, uiSt
         if (uiState.radarOnlyMatched && !item.affinity.isMatch) return false;
         if (q) {
           const hay = `${item.sub.name} ${item.sub.originalName} ${(item.sub.tags || []).join(" ")}`.toLowerCase();
-          if (!hay.includes(q)) return false;
+          if (!hay.includes(q) && !require("./animation-title-search.js").matchesTitle(item.sub, q)) return false;
         }
         return true;
       });

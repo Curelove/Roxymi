@@ -218,7 +218,7 @@ async function buildDesktopShell() {
   await esbuild.build({
     entryPoints: [path.resolve("src", "host", "desktop-host-entry.js")],
     bundle: true,
-    loader: { ".glb": "binary", ".vrm": "binary" },
+    loader: { ".glb": "binary", ".vrm": "binary", ".png": "dataurl" },
     platform: "node",
     format: "cjs",
     target: ["es2020"],
@@ -319,7 +319,7 @@ if (isDesktopBuild) {
   esbuild.build({
     entryPoints: ["src/main.js"],
     bundle: true,
-    loader: { ".glb": "binary", ".vrm": "binary" },
+    loader: { ".glb": "binary", ".vrm": "binary", ".png": "dataurl" },
     platform: "node",
     format: "cjs",
     target: ["es2020"],

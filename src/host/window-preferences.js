@@ -88,6 +88,19 @@ function renderWindowPreferences(pane, ctrl) {
   const foot = tray.createDiv("bm-win-tray-help");
   foot.createEl("img", { attr:{src:asset("tray"), alt:"托盘图标", draggable:"false"} });
   foot.createDiv({ cls:"bm-sc-pref-desc", text:"启用任一选项后，单击托盘图标可回到当前页面。右键可搜索番剧与指令，或完全退出。" });
+  const opening=require("./desktop-opening");
+  const row=tray.createEl("label",{cls:"bm-win-behavior"});
+  const text=row.createDiv("bm-sc-pref-info");
+  text.createDiv({cls:"bm-sc-pref-label",text:"显示开启动画"});
+  text.createDiv({cls:"bm-sc-pref-desc",text:"启动时短暂显示馆门和星光。按键或点击可跳过，关闭动效时不播放。"});
+  const toggle=row.createSpan("checkbox-container");
+  const box=toggle.createEl("input",{type:"checkbox",attr:{role:"switch",name:"showOpening","aria-label":"显示开启动画"}});
+  const sync=()=>{box.checked=opening.enabled();toggle.classList.toggle("is-enabled",box.checked)};
+  sync();
+  box.addEventListener("change",()=>{
+    if(!opening.setOpening(box.checked))new Notice("未能保存开启动画选项。");
+    sync();
+  });
   function refresh() {
     for (const input of fields) {
       const cfg = ctrl.appConfig;

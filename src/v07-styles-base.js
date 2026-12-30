@@ -434,4 +434,59 @@ module.exports = String.raw`
   .bm7-root:not([data-bm7-motion-tier="full"]):not([data-bm7-motion-tier="lite"]) *{animation:none !important;transition:none !important;}
   .bm7-root:not([data-bm7-motion-tier="full"]):not([data-bm7-motion-tier="lite"]) .bm7-roxy-art-wrap.is-drawing [pathLength]{stroke-dashoffset:0 !important;}
 }
+
+/* Use the archive's paper and accent for the rail. Keep native hit testing and keyboard scrolling. */
+@media screen and (forced-colors:none) {
+  :where(.bm7-root,.bm-desktop-shell,.bgm-settings-root-container,.view-content:has(.curator-desk-root)){
+    --bm-scroll-ink:color-mix(in srgb,var(--bm7-ink-2,var(--text-muted)) 43%,transparent);
+    --bm-scroll-edge:3px;
+  }
+  :where(.bm7-root,.bm-desktop-shell)[data-bm7-motion-tier="full"] {
+    --bm-scroll-ink:color-mix(in srgb,var(--bm7-accent) 48%,transparent);
+    --bm-scroll-edge:4px;
+  }
+  :where(.bm7-root,.bm-desktop-shell)[data-bm7-motion-tier="lite"] {
+    --bm-scroll-ink:color-mix(in srgb,var(--bm7-ink-2) 28%,color-mix(in srgb,var(--bm7-accent) 24%,transparent));
+  }
+  :where(.bm7-root,.bm-desktop-shell,.bgm-settings-root-container,.view-content:has(.curator-desk-root)),
+  :where(.bm7-root,.bm-desktop-shell,.bgm-settings-root-container) * {
+    scrollbar-color: auto;
+    scrollbar-width:auto;
+  }
+  :where(.bm7-root,.bm7-root *,.bm-desktop-shell,.bm-desktop-shell *,.bgm-settings-root-container,.bgm-settings-root-container *,.view-content:has(.curator-desk-root))::-webkit-scrollbar{
+    width:13px;height:13px;background:transparent;
+  }
+  :where(.bm7-root,.bm7-root *,.bm-desktop-shell,.bm-desktop-shell *,.bgm-settings-root-container,.bgm-settings-root-container *,.view-content:has(.curator-desk-root))::-webkit-scrollbar-thumb{
+    border:var(--bm-scroll-edge,3px) solid transparent;
+    border-radius:16px;
+    min-height:34px;
+    background:var(--bm-scroll-ink) padding-box;
+  }
+  :where(.bm7-root,.bm7-root *,.bm-desktop-shell,.bm-desktop-shell *,.bgm-settings-root-container,.bgm-settings-root-container *,.view-content:has(.curator-desk-root))::-webkit-scrollbar-thumb:hover{
+    background:color-mix(in srgb,var(--bm7-accent,var(--interactive-accent)) 74%,transparent) padding-box;
+    border-width:3px;
+  }
+  :where(.bm7-root,.bm7-root *,.bm-desktop-shell,.bm-desktop-shell *,.bgm-settings-root-container,.bgm-settings-root-container *,.view-content:has(.curator-desk-root))::-webkit-scrollbar-button{display:none;width:0;height:0;}
+  :where(.bm7-root,.bm7-root *,.bm-desktop-shell,.bm-desktop-shell *,.bgm-settings-root-container,.bgm-settings-root-container *,.view-content:has(.curator-desk-root))::-webkit-scrollbar-track{background:transparent;}
+}
+.bm7-root button.bm7-hero-state{
+ display:inline-flex;align-items:center;gap:4px;padding:2px 8px;height:auto !important;
+ font-size:12px;font-weight:650;cursor:pointer;color:var(--bm7-accent) !important;
+ background:color-mix(in srgb,var(--bm7-accent) 9%,var(--bm7-surface)) !important;
+ border:1px solid color-mix(in srgb,var(--bm7-accent) 26%,transparent) !important;box-shadow:none !important;
+}
+.bm7-root button.bm7-hero-state:hover{background:color-mix(in srgb,var(--bm7-accent) 18%,var(--bm7-surface)) !important;}
+.bm7-hero-menu .bm7-pop-inner{gap:0;overscroll-behavior:contain;}
+.bm7-hero-menu .bm7-pop-title{line-height:1.55;opacity:.95;border-bottom:1px solid var(--bm7-line);padding:2px 6px 9px;}
+.bm7-action-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;}
+.bm7-action-column:only-child{grid-column:1/-1;}
+.bm7-action-column+.bm7-action-column{border-left:1px solid var(--bm7-line);padding-left:12px;}
+.bm7-action-heading{font-size:12px;color:var(--bm7-accent);font-weight:680;padding:10px 8px 3px;}
+.bm7-root .bm7-hero-menu .bm7-menu-item{padding:5px 8px;min-height:32px;line-height:1.45;overflow-wrap:anywhere;}
+.bm7-hero-menu .bm7-menu-item svg{flex:none;}
+@media (max-width:439px){
+ .bm7-action-columns{grid-template-columns:minmax(0,1fr);gap:0;}
+ .bm7-action-column+.bm7-action-column{border-left:none;padding-left:0;}
+ .bm7-root .bm7-hero-menu .bm7-menu-item{min-height:39px;}
+}
 `;

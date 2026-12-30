@@ -188,169 +188,18 @@ const COOLDOWN_BY_PRIORITY = {
 
 const DEDUPE_WINDOW_MS = 10000;
 
-/**
- * 获取插件内部 assets/roxy 的相对路径与本地磁盘绝对路径
- */
-function getRoxyAssetDirs(plugin) {
-  const configDir = String(plugin?.app?.vault?.configDir || ".obsidian")
-    .replace(/\\/g, "/")
-    .replace(/\/+$/, "");
-  const baseDir =
-    plugin && plugin.manifest && plugin.manifest.dir
-      ? plugin.manifest.dir.replace(/\\/g, "/").replace(/\/$/, "")
-      : `${configDir}/plugins/bangumi-manager`;
-  const relDir = `${baseDir}/assets/roxy`;
-  let absDir = "";
-  try {
-    const path = tryRequireNode("path");
-    const vaultBase =
-      isDesktopNodeAvailable() &&
-      plugin?.app?.vault?.adapter &&
-      typeof plugin.app.vault.adapter.getBasePath === "function"
-        ? plugin.app.vault.adapter.getBasePath()
-        : "";
-    if (path && vaultBase) {
-      absDir = path.join(vaultBase, baseDir, "assets", "roxy");
-    }
-  } catch (err) {
-    // ignore
-  }
-  return { baseDir, relDir, absDir };
-}
-
-const HD_PORTRAIT_ONLY_FILES = [
-  "roxy_explain.png",
-  "roxy_surprised.png",
-  "roxy_blocked.png",
-  "roxy_warn.png",
-  "roxy_warn2.png",
-  "roxy_success.png",
-  "roxy_panic.png"
-];
-
-/**
- * 检测本地是否已安装 7 张洛琪希高清半身立绘扩展包（适配 BRAT 仅下载 main.js + manifest.json 的场景与移动端 Vault adapter）
- */
-function checkRoxyHdPortraitsStatus(plugin) {
-  const uniqueFiles = HD_PORTRAIT_ONLY_FILES;
-  const { relDir, absDir } = getRoxyAssetDirs(plugin);
-  const missingFiles = [];
-
-  if (plugin && plugin._roxyHdAdapterInstalled === true) {
-    return {
-      installed: true,
-      foundCount: uniqueFiles.length,
-      existingCount: uniqueFiles.length,
-      totalCount: uniqueFiles.length,
-      missingFiles: [],
-      relDir,
-      absDir
-    };
-  }
-
-  try {
-    const fs = tryRequireNode("fs");
-    const path = tryRequireNode("path");
-    const standalone = isStandaloneDesktop();
-    if (fs && path && (absDir || standalone)) {
-      for (const file of uniqueFiles) {
-        const fullPath = absDir ? path.join(absDir, file) : "";
-        let ok = false;
-        if (fullPath && fs.existsSync(fullPath)) {
-          const stat = fs.statSync(fullPath);
-          ok = Boolean(stat && stat.size >= 1024);
-        } else if (standalone) {
-          const bundled = resolveBundledPluginAssetAbsPath(`assets/roxy/${file}`);
-          if (bundled) {
-            const stat = fs.statSync(bundled);
-            ok = Boolean(stat && stat.size >= 1024);
-          }
-        }
-        if (!ok) {
-          missingFiles.push(file);
-        }
-      }
-    } else {
-      missingFiles.push(...uniqueFiles);
-    }
-  } catch (err) {
-    missingFiles.push(...uniqueFiles);
-  }
-
-  const foundCount = uniqueFiles.length - missingFiles.length;
-  return {
-    installed: missingFiles.length === 0,
-    foundCount,
-    existingCount: foundCount,
-    totalCount: uniqueFiles.length,
-    missingFiles,
-    relDir,
-    absDir
-  };
-}
-
-/**
- * 规范化二维馆藏记录员（总开关 enableRoxy2DMascotMaster）与高清立绘版 / 轻量像素形象模式的互斥及前置状态
- * - enableRoxy2DMascotMaster 为前置总开关：未开启时后续两个设置灰显禁用，二维记录员不挂载
- * - 未安装高清立绘扩展包时：默认直接启用内置校准版 8 态轻量像素形象（无需用户下载立绘包）
- * - 已安装高清扩展包时：enableRoxy2DMascot（高清立绘版洛琪希）与 roxyForceLightweight2D（轻量像素形象洛琪希）互斥切换
- */
-function normalizeRoxy2DModeSettings(plugin) {
-  if (!plugin || !plugin.settings) {
-    return { masterEnabled: false, hdInstalled: false, useHd: false, usePixel: false, isEnabled: false };
-  }
-  const hdStatus = checkRoxyHdPortraitsStatus(plugin);
-  const hdInstalled = Boolean(hdStatus.installed);
-
-  if (typeof plugin.settings.enableRoxy2DMascotMaster !== "boolean") {
-    const legacyActive =
-      plugin.settings.enableRoxy2DMascot !== false || plugin.settings.roxyForceLightweight2D !== false;
-    plugin.settings.enableRoxy2DMascotMaster = legacyActive;
-  }
-
-  const masterEnabled = plugin.settings.enableRoxy2DMascotMaster !== false;
-
-  if (!hdInstalled) {
-    if (plugin.settings.enableRoxy2DMascot === true) {
-      plugin.settings.enableRoxy2DMascot = false;
-      if (!plugin.settings._roxy2DModeMigrated) {
-        plugin.settings.roxyForceLightweight2D = true;
-        plugin.settings._roxy2DModeMigrated = true;
-      }
-    }
-    if (masterEnabled && plugin.settings.roxyForceLightweight2D !== true) {
-      plugin.settings.roxyForceLightweight2D = true;
-    }
-  } else {
-    if (plugin.settings.enableRoxy2DMascot === true && plugin.settings.roxyForceLightweight2D === true) {
-      plugin.settings.roxyForceLightweight2D = false;
-    } else if (
-      masterEnabled &&
-      plugin.settings.enableRoxy2DMascot !== true &&
-      plugin.settings.roxyForceLightweight2D !== true
-    ) {
-      plugin.settings.enableRoxy2DMascot = true;
-      plugin.settings.roxyForceLightweight2D = false;
-    }
-  }
-
-  const useHd =
-    masterEnabled &&
-    hdInstalled &&
-    plugin.settings.enableRoxy2DMascot === true &&
-    plugin.settings.roxyForceLightweight2D !== true;
-  const usePixel =
-    masterEnabled &&
-    plugin.settings.roxyForceLightweight2D === true &&
-    (!hdInstalled || plugin.settings.enableRoxy2DMascot !== true);
-  return {
-    masterEnabled,
-    hdInstalled,
-    hdStatus,
-    useHd,
-    usePixel,
-    isEnabled: masterEnabled && (useHd || usePixel)
-  };
+// Preserve an explicit off switch. Older configurations stored two mutually exclusive
+// switches. An installed legacy pack must never change the selected portrait again.
+function normalizeRoxy2DModeSettings(plugin, saved = plugin?.settings) {
+  const settings = plugin?.settings;
+  if (!settings) return {masterEnabled:false, usePixel:false, isEnabled:false};
+  const enabled = typeof saved?.enableRoxy2DMascotMaster === "boolean"
+    ? saved.enableRoxy2DMascotMaster
+    : !(saved?.enableRoxy2DMascot === false && saved?.roxyForceLightweight2D !== true);
+  settings.enableRoxy2DMascotMaster = enabled;
+  settings.enableRoxy2DMascot = false;
+  settings.roxyForceLightweight2D = true;
+  return {masterEnabled:enabled, usePixel:enabled, isEnabled:enabled};
 }
 
 /**
@@ -763,100 +612,6 @@ function spawnDetachedFallingBandage(sourceBandageEl, options = {}) {
 }
 
 /**
- * 一键独立下载洛琪希 7 张高清半身立绘扩展包到本地插件目录（无需压缩包，适配 BRAT 用户按需获取）
- * 依次尝试：GitHub Release 附件直链 -> jsDelivr CDN -> GitHub Raw
- */
-async function downloadRoxyHdPortraitPack(plugin, onProgress) {
-  const { requestUrl } = require("obsidian");
-  const fs = tryRequireNode("fs");
-  const uniqueFiles = HD_PORTRAIT_ONLY_FILES;
-  const { absDir } = getRoxyAssetDirs(plugin);
-
-  if (fs && absDir && !fs.existsSync(absDir)) {
-    try {
-      fs.mkdirSync(absDir, { recursive: true });
-    } catch (_) {}
-  }
-
-  const REPO_SLUG = "Curelove/Roxymi";
-  let downloadedCount = 0;
-  const failedFiles = [];
-
-  for (let i = 0; i < uniqueFiles.length; i++) {
-    const fileName = uniqueFiles[i];
-    if (typeof onProgress === "function") {
-      onProgress(i + 1, uniqueFiles.length, fileName);
-    }
-
-    const candidateUrls = [
-      `https://cdn.jsdelivr.net/gh/${REPO_SLUG}@main/assets/roxy/${encodeURIComponent(fileName)}`,
-      `https://fastly.jsdelivr.net/gh/${REPO_SLUG}@main/assets/roxy/${encodeURIComponent(fileName)}`,
-      `https://raw.githubusercontent.com/${REPO_SLUG}/main/assets/roxy/${encodeURIComponent(fileName)}`,
-      `https://github.com/${REPO_SLUG}/releases/download/0.4.0/${encodeURIComponent(fileName)}`
-    ];
-
-    let fileBuffer = null;
-    for (const url of candidateUrls) {
-      try {
-        const res = await Promise.race([
-          requestUrl({ url, method: "GET", throw: true }),
-          new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 7500))
-        ]);
-        if (res && res.arrayBuffer && res.arrayBuffer.byteLength > 1024) {
-          fileBuffer = res.arrayBuffer;
-          break;
-        }
-      } catch (err) {
-        // try next mirror
-      }
-    }
-
-    if (fileBuffer) {
-      try {
-        await writePluginAssetBinary(plugin, `assets/roxy/${fileName}`, fileBuffer);
-        downloadedCount++;
-      } catch (writeErr) {
-        failedFiles.push(fileName);
-      }
-    } else {
-      failedFiles.push(fileName);
-    }
-  }
-
-  if (downloadedCount === uniqueFiles.length && plugin) {
-    plugin._roxyHdAdapterInstalled = true;
-  }
-
-  const coord = ensureRoxyCoordinator(plugin);
-  const status = checkRoxyHdPortraitsStatus(plugin);
-  if (coord) {
-    coord.assetCacheBust = Date.now();
-    coord.hdPortraitsAvailable = status.installed;
-    coord.preloaded = false;
-    preloadAllRoxyPortraits(plugin, coord);
-  }
-
-  if (typeof document !== "undefined") {
-    document.querySelectorAll(".curator-roxy-widget").forEach((w) => {
-      if (typeof w._refreshRoxyStageMode === "function") {
-        w._refreshRoxyStageMode();
-      }
-    });
-  }
-
-  return {
-    ok: status.installed,
-    success: status.installed,
-    downloaded: status.foundCount,
-    downloadedCount: status.foundCount,
-    total: uniqueFiles.length,
-    totalCount: uniqueFiles.length,
-    failedFiles,
-    status
-  };
-}
-
-/**
  * 通过 Obsidian Vault Adapter 解析插件内部相对静态资源 URL（零硬编码绝对路径）
  */
 function resolveRoxyAssetUrl(plugin, relativeFile) {
@@ -1019,24 +774,8 @@ function getRoxyChibiCdnFallbackUrl(fileName) {
   return `https://cdn.jsdelivr.net/gh/Curelove/Roxymi@main/assets/roxy-chibi-sprites/${encodeURIComponent(cleanName)}`;
 }
 
-/**
- * 预加载洛琪希立绘（包含 8 态校准版 Q 版立绘、2 款替身玩偶及可选的 7 张高清半身立绘），确保切换零闪烁
- */
 function preloadAllRoxyPortraits(plugin, coord) {
   if (!coord) return;
-  const hdStatus = checkRoxyHdPortraitsStatus(plugin);
-  coord.hdPortraitsAvailable = hdStatus.installed;
-  if (!hdStatus.installed && !isDesktopNodeAvailable() && plugin && !plugin._roxyHdAsyncProbed) {
-    plugin._roxyHdAsyncProbed = true;
-    Promise.all(HD_PORTRAIT_ONLY_FILES.map((f) => pluginAssetExists(plugin, `assets/roxy/${f}`)))
-      .then((flags) => {
-        if (flags.every(Boolean)) {
-          plugin._roxyHdAdapterInstalled = true;
-          coord.hdPortraitsAvailable = true;
-        }
-      })
-      .catch(() => {});
-  }
   if (!coord.resolvedChibiUrls) {
     coord.resolvedChibiUrls = {};
   }
@@ -1060,24 +799,6 @@ function preloadAllRoxyPortraits(plugin, coord) {
     ensureRoxyChibiSpritesCached(plugin, ROXY_CHIBI_SPRITE_FILES.explain);
   }
 
-  if (!hdStatus.installed) {
-    coord.resolvedUrls = {};
-    return;
-  }
-  if (coord.preloaded) return;
-  coord.preloaded = true;
-  coord.resolvedUrls = {};
-  const uniqueFiles = new Set(HD_PORTRAIT_ONLY_FILES);
-  uniqueFiles.forEach((file) => {
-    const url = resolveRoxyAssetUrl(plugin, file);
-    if (url) {
-      coord.resolvedUrls[file] = url;
-      if (typeof Image !== "undefined") {
-        const img = new Image();
-        img.src = url;
-      }
-    }
-  });
 }
 
 /**
@@ -2344,7 +2065,6 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
   });
 
   const modeInfo = normalizeRoxy2DModeSettings(plugin);
-  coord.hdPortraitsAvailable = modeInfo.hdInstalled;
 
   const isMobile = isMobileEnv();
   const isEnabled = modeInfo.isEnabled;
@@ -2372,12 +2092,8 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
     return null;
   }
 
-  const useHdInitially = modeInfo.useHd && !isPlushie;
-
   const widget = hostEl.createDiv(
-    `curator-roxy-widget ${isRunaway ? "is-runaway" : isMinimized ? "is-minimized" : "is-expanded"} ${
-      useHdInitially ? "is-hd-portrait-mode" : "is-pixel-fallback-mode"
-    }${isPlushie ? " is-plushie-mode" : ""}${isDockAutoCollapse ? " is-dock-auto-collapse" : ""}${
+    `curator-roxy-widget ${isRunaway ? "is-runaway" : isMinimized ? "is-minimized" : "is-expanded"} is-pixel-fallback-mode${isPlushie ? " is-plushie-mode" : ""}${isDockAutoCollapse ? " is-dock-auto-collapse" : ""}${
       isQuietMode ? " is-quiet-mode" : ""
     }${isMobile ? " is-mobile-roxy" : ""}`
   );
@@ -2505,6 +2221,7 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
     applyMouthBandageGeometry(chibiBandageEl, "chibi2d", pose);
   };
 
+  const failedPortraits = new Set();
   const applyStageMode = (targetState) => {
     // 若处于「百连击替身玩偶」状态，优先展示纽扣眼/Fumo玩偶 PNG
     if (coord.plushieState2D) {
@@ -2526,7 +2243,7 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
 
     // 若用户在设置中配置了自定义立绘覆盖，优先使用自定义立绘
     const customOverrideUrl = resolveCustomPortraitOverride(plugin, pose);
-    if (customOverrideUrl) {
+    if (customOverrideUrl && !failedPortraits.has(customOverrideUrl)) {
       widget.classList.add("is-hd-portrait-mode");
       widget.classList.remove("is-pixel-fallback-mode");
       hdPortraitHost.style.display = "flex";
@@ -2539,38 +2256,6 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
       return;
     }
 
-    const file = ROXY_PORTRAIT_FILES[pose] || ROXY_PORTRAIT_FILES.explain;
-    if (!coord.hdPortraitsAvailable) {
-      const latestStatus = checkRoxyHdPortraitsStatus(plugin);
-      if (latestStatus.installed) {
-        coord.hdPortraitsAvailable = true;
-        coord.preloaded = false;
-        preloadAllRoxyPortraits(plugin, coord);
-      }
-    }
-    const canUseHd =
-      Boolean(coord.hdPortraitsAvailable) &&
-      plugin.settings.enableRoxy2DMascotMaster !== false &&
-      plugin.settings.enableRoxy2DMascot === true &&
-      plugin.settings.roxyForceLightweight2D !== true;
-    if (canUseHd) {
-      const nextUrl =
-        (coord.resolvedUrls && coord.resolvedUrls[file]) || resolveRoxyAssetUrl(plugin, file);
-      if (nextUrl) {
-        const wasFallback = widget.classList.contains("is-pixel-fallback-mode");
-        widget.classList.add("is-hd-portrait-mode");
-        widget.classList.remove("is-pixel-fallback-mode");
-        hdPortraitHost.style.display = "flex";
-        portraitImg.style.display = "block";
-        pixelFallbackHost.style.display = "none";
-        if (wasFallback || portraitImg.getAttribute("src") !== nextUrl) {
-          portraitImg.src = nextUrl;
-        }
-        sync2DBandagePosition(pose);
-        return;
-      }
-    }
-    // 未安装高清立绘扩展包或启用内置轻量像素形象：展示经过色温与头身比精校的内置 8 态轻量像素形象
     widget.classList.remove("is-hd-portrait-mode");
     widget.classList.add("is-pixel-fallback-mode");
     hdPortraitHost.style.display = "none";
@@ -2583,11 +2268,10 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
   portraitImg.alt = `${mascotName} · 馆藏记录员`;
   portraitImg.draggable = false;
   portraitImg.onerror = () => {
-    coord.hdPortraitsAvailable = false;
+    const failed = portraitImg.getAttribute("src");
+    if (!failed) return;
+    failedPortraits.add(failed);
     applyStageMode(widget.dataset.roxyState || "explain");
-    if (packDownloadBtn) {
-      packDownloadBtn.style.display = "inline-flex";
-    }
   };
 
   const hitZone = stage.createDiv("curator-roxy-hit-zone");
@@ -2689,14 +2373,6 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
 
   const ctrlsGroup = dockBar.createDiv("curator-roxy-ctrl-group");
 
-  const packDownloadBtn = ctrlsGroup.createEl("button", {
-    cls: "curator-roxy-ctrl-btn is-pack-dl",
-    text: "立绘包"
-  });
-  packDownloadBtn.dataset.roxyAction = "download-hd-pack";
-  packDownloadBtn.title = "当前使用内置轻量像素形象 · 点击一键下载洛琪希高清立绘扩展包（7张 PNG）";
-  packDownloadBtn.style.display = coord.hdPortraitsAvailable ? "none" : "inline-flex";
-
   const dockPrimaryBtn = ctrlsGroup.createEl("button", {
     cls: "curator-roxy-ctrl-btn is-primary-reset",
     text: "首要"
@@ -2743,11 +2419,6 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
 
   applyStageMode(initState);
   widget._refreshRoxyStageMode = () => {
-    const latest = checkRoxyHdPortraitsStatus(plugin);
-    coord.hdPortraitsAvailable = latest.installed;
-    if (packDownloadBtn) {
-      packDownloadBtn.style.display = latest.installed ? "none" : "inline-flex";
-    }
     applyStageMode(widget.dataset.roxyState || "explain");
   };
 
@@ -2873,8 +2544,7 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
       const isTightPane2D = effPaneWidth > 0 && effPaneWidth <= 540;
       const explicitlyRequested =
         Boolean(record.userInitiated) ||
-        String(record.type || "").startsWith("poke") ||
-        record.type === "roxy:hd_pack_installed";
+        String(record.type || "").startsWith("poke");
       if ((isNarrowCollapsedNow || isTightPane2D || widget.classList.contains("is-minimized")) && !explicitlyRequested) {
         hideBubble();
       } else {
@@ -2913,55 +2583,6 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
     hideBubble();
     if (globalThis.__BangumiManagerNotice) {
       new globalThis.__BangumiManagerNotice("已记住偏好：今后不再弹出长按回顶操作提示。");
-    }
-  };
-
-  // 一键下载高清立绘扩展包处理逻辑
-  packDownloadBtn.onclick = async (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (packDownloadBtn.disabled) return;
-    packDownloadBtn.disabled = true;
-    const origText = packDownloadBtn.textContent;
-    packDownloadBtn.textContent = "下载中...";
-    try {
-      const res = await downloadRoxyHdPortraitPack(plugin, (done, total) => {
-        packDownloadBtn.textContent = `${done}/${total}`;
-      });
-      if (res && res.success) {
-        plugin.settings.enableRoxy2DMascot = true;
-        plugin.settings.roxyForceLightweight2D = false;
-        await plugin.saveSettings().catch(() => {});
-        packDownloadBtn.style.display = "none";
-        applyStageMode(widget.dataset.roxyState || "explain");
-        emitRoxyEvent(plugin, {
-          type: "roxy:hd_pack_installed",
-          state: "success",
-          badgeText: `✦ ${mascotName} · 高清立绘就位`,
-          stepHint: "扩展包完成",
-          priority: PRIORITY.HIGH,
-          force: true,
-          autoHideMs: 8000,
-          message: "太好了！7 张洛琪希高清透明立绘已成功下载到本地插件目录，现在已经为您切换为高清半身立绘模式啦。"
-        });
-        if (globalThis.__BangumiManagerNotice) {
-          new globalThis.__BangumiManagerNotice("洛琪希高清立绘扩展包下载完成！已自动切换为高清立绘。");
-        }
-      } else {
-        packDownloadBtn.textContent = origText;
-        packDownloadBtn.disabled = false;
-        if (globalThis.__BangumiManagerNotice) {
-          new globalThis.__BangumiManagerNotice(
-            `高清立绘包下载未全部完成（成功 ${res?.downloaded || 0}/${res?.total || 7}），请检查网络或在插件设置中重试。`
-          );
-        }
-      }
-    } catch (err) {
-      packDownloadBtn.textContent = origText;
-      packDownloadBtn.disabled = false;
-      if (globalThis.__BangumiManagerNotice) {
-        new globalThis.__BangumiManagerNotice(`下载高清立绘包失败：${err?.message || err}`);
-      }
     }
   };
 
@@ -4136,8 +3757,6 @@ function getRoxy2DMascotStyles() {
     ".curator-roxy-ctrl-btn:hover{background:var(--background-modifier-hover);color:#8f683d;}",
     ".curator-roxy-ctrl-btn.is-primary-reset{color:#8f683d;font-weight:600;}",
     ".curator-roxy-ctrl-btn.is-quiet-toggle.is-active{color:#b8543d;font-weight:700;background:color-mix(in srgb, #b8543d 12%, transparent);}",
-    ".curator-roxy-ctrl-btn.is-pack-dl{color:#2b72b9;font-weight:600;}",
-    ".curator-roxy-ctrl-btn.is-pack-dl:hover{background:color-mix(in srgb, #2b72b9 12%, transparent);color:#1d5a96;}",
     ".curator-roxy-ctrl-btn.is-muted:hover{color:var(--text-error,#c94a4a);}",
     /* 长按回顶教学气泡底栏微弱“不再显示”按钮 */
     ".curator-roxy-bubble-footer{display:flex;justify-content:flex-end;margin-top:6px;padding-top:4px;border-top:1px dashed color-mix(in srgb, var(--background-modifier-border) 48%, transparent);}",
@@ -4168,9 +3787,7 @@ module.exports = {
   STATE_LABELS,
   resolveRoxyAssetUrl,
   resolveRoxyChibiAssetUrl,
-  checkRoxyHdPortraitsStatus,
   normalizeRoxy2DModeSettings,
-  downloadRoxyHdPortraitPack,
   ensureRoxyCoordinator,
   ensureGestureMemory,
   recordWandRelationUsed,

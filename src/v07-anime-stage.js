@@ -1221,208 +1221,10 @@ function renderAnimeStage(host, ctx) {
     });
   };
 
-  const openHeroMoreMenu = (anchorBtn, item, info, local, bgmUrl, watchMeta, onUpdated, resumeInfo = null) => {
-    popover(
-      anchorBtn,
-      (box, close) => {
-        box.appendChild(h("div.bm7-pop-title", { text: `《${item.name}》操作` }));
-
-        if (actions.openComments && /^[1-9]\d*$/.test(item.subjectId) && !item.isSamplePreviewItem) {
-          box.appendChild(menuItem("message", "大家在说 · Bangumi 短评", () => {
-            close();
-            actions.openComments(item, anchorBtn);
-          }));
-        }
-
-        if (resumeInfo && info.next && info.hasLocalNext && actions.play) {
-          box.appendChild(
-            menuItem("play", `从头播放第 ${info.next} 集`, () => {
-              close();
-              actions.play(item, local, info.next, { fromStart: true, sourceRoot: themeRoot });
-            })
-          );
-        }
-
-        if (actions.openWatchSources) {
-          const epTarget = info.next || info.watched || 1;
-          box.appendChild(
-            menuItem("swap", "其他观看方式…", () => {
-              close();
-              actions.openWatchSources(item, epTarget, { sourceRoot: themeRoot });
-            })
-          );
-        }
-
-        if (desktop && actions.openAnimeCapsule) {
-          box.appendChild(
-            menuItem("layout", "打开看番侧边胶囊", () => {
-              close();
-              actions.openAnimeCapsule(item, info.next || info.watched || 1);
-            })
-          );
-        }
-
-        if (desktop && actions.openSubtitleTimeline) {
-          box.appendChild(
-            menuItem("list", "浏览剧集台词单", () => {
-              close();
-              actions.openSubtitleTimeline(item, info.next || info.watched || 1);
-            })
-          );
-        }
-
-        if (desktop && info.watched > 0 && local && local.fileCount > 0 && actions.openWatchedCleanup) {
-          box.appendChild(
-            menuItem("trash", "清理已看剧集…", () => {
-              close();
-              actions.openWatchedCleanup(item, () => {
-                if (onUpdated) onUpdated();
-              });
-            })
-          );
-        }
-
-        if (info.watched > 0 && actions.stepBack) {
-          box.appendChild(
-            menuItem("undo", `撤回一集进度（回到第 ${info.watched - 1} 集）`, async () => {
-              close();
-              const seqBefore = mutationSeq;
-              const before = Number(item.watchedEpisodes) || 0;
-              await actions.stepBack(item);
-              if ((Number(item.watchedEpisodes) || 0) === before) {
-                item.watchedEpisodes = Math.max(0, before - 1);
-              }
-              if (mutationSeq === seqBefore) applyItemMutation(item, { watchedEpisodes: item.watchedEpisodes });
-              else if (onUpdated) onUpdated();
-            })
-          );
-        }
-
-        if (actions.openReviews) {
-          box.appendChild(
-            menuItem("pen", "打开完整观片手札（支持截图与长评）", () => {
-              close();
-              actions.openReviews(item);
-            })
-          );
-        }
-
-        if (actions.openRewatch && item.file && !item.isSamplePreviewItem) {
-          const rwBadge = typeof ctx.getRewatchBadge === "function" ? ctx.getRewatchBadge(item) : "";
-          box.appendChild(
-            menuItem("refresh", rwBadge ? `记录二刷 / 重温历程（${rwBadge}）` : "记录二刷 / 重温历程", () => {
-              close();
-              actions.openRewatch(item, () => {
-                if (onUpdated) onUpdated();
-              });
-            })
-          );
-        }
-
-        if (!desktop && actions.openDownload) {
-          box.appendChild(
-            menuItem("download", "磁力搜索与追番下载助手", () => {
-              close();
-              actions.openDownload(item, () => {
-                if (onUpdated) onUpdated();
-              });
-            })
-          );
-        }
-
-        if (desktop && ((item.downloadPath && item.downloadPath !== "无") || (local && local.hasAnyBinding)) && actions.openFolder) {
-          box.appendChild(
-            menuItem("folder", "打开本地番剧文件夹", () => {
-              close();
-              actions.openFolder(item);
-            })
-          );
-        }
-
-        if (desktop && (actions.openLocalLinker || actions.openLocalDiagnostics)) {
-          const openLinkerFn = actions.openLocalLinker || actions.openLocalDiagnostics;
-          const linkerLabel =
-            local && local.hasMissingMedia
-              ? "关联本地视频（有路径待确认）"
-              : local && local.hasAttentionNeeded
-              ? "关联本地视频（有重集待确认）"
-              : "关联本地视频…";
-          box.appendChild(
-            menuItem(local && local.hasAttentionNeeded ? "alert" : "film", linkerLabel, () => {
-              close();
-              openLinkerFn(item, () => {
-                if (onUpdated) onUpdated();
-              });
-            })
-          );
-        }
-
-        if (item.subjectId && actions.openTrend) {
-          box.appendChild(
-            menuItem("trend", "查看 Bangumi 评分走势", () => {
-              close();
-              actions.openTrend(item);
-            })
-          );
-        }
-
-        if (actions.openRelations) {
-          box.appendChild(
-            menuItem("wand", "查看作品关联（主创、角色与音声）", () => {
-              close();
-              actions.openRelations(item);
-            })
-          );
-        }
-
-        if (bgmUrl && actions.openWeb) {
-          box.appendChild(
-            menuItem("link", "查看 Bangumi 条目详情", () => {
-              close();
-              actions.openWeb(item, bgmUrl);
-            })
-          );
-        } else {
-          const refUrl = getReferenceUrl(item);
-          if (refUrl && actions.openWeb) {
-            box.appendChild(
-              menuItem("link", "打开外部参考链接", () => {
-                close();
-                actions.openWeb(item, refUrl);
-              })
-            );
-          }
-        }
-
-        if (watchMeta && watchMeta.kind === "streaming" && watchMeta.url && actions.openWeb) {
-          box.appendChild(
-            menuItem("play", watchMeta.siteLabel ? `打开 ${watchMeta.siteLabel} 播放页` : "打开在线播放页", () => {
-              close();
-              actions.openWeb(item, watchMeta.url);
-            })
-          );
-        }
-
-        if (actions.editMetadata && item.file && !item.isSamplePreviewItem) {
-          box.appendChild(
-            menuItem("pen", "编辑动画资料…", () => {
-              close();
-              actions.editMetadata(item);
-            })
-          );
-        }
-
-        if (actions.openNote) {
-          box.appendChild(
-            menuItem("note", "打开 Markdown 笔记", () => {
-              close();
-              actions.openNote(item);
-            })
-          );
-        }
-
+  const openHeroStateMenu = (anchorBtn, item, onUpdated) =>
+    popover(anchorBtn, (box, close) => {
+      box.appendChild(h("div.bm7-pop-title", { text: "切换观看状态" }));
         if (actions.setState) {
-          box.appendChild(h("div.bm7-pop-title", { style: { marginTop: "6px" }, text: "切换状态" }));
           [
             { state: "在看", label: "设为在看" },
             { state: "已看", label: "标为已看" },
@@ -1443,8 +1245,212 @@ function renderAnimeStage(host, ctx) {
               );
             });
         }
+    }, {width: 178, title: "观看状态"});
+
+  const openHeroMoreMenu = (anchorBtn, item, info, local, bgmUrl, watchMeta, onUpdated, resumeInfo = null) => {
+    popover(
+      anchorBtn,
+      (box, close) => {
+        box.appendChild(h("div.bm7-pop-title", { text: `《${item.name}》操作` }));
+
+        const columns = h("div.bm7-action-columns");
+        const left = h("div.bm7-action-column");
+        const right = h("div.bm7-action-column");
+        const addGroup = (column, name, render) => {
+          const group = h("div.bm7-action-group", {attr:{role:"group", "aria-label":name}});
+          render(group);
+          if (!group.childElementCount) return;
+          group.prepend(h("div.bm7-action-heading", {text:name}));
+          column.appendChild(group);
+        };
+        addGroup(left, "观看与进度", (group) => {
+          if (resumeInfo && info.next && info.hasLocalNext && actions.play) {
+            group.appendChild(
+              menuItem("play", `从头播放第 ${info.next} 集`, () => {
+                close();
+                actions.play(item, local, info.next, { fromStart: true, sourceRoot: themeRoot });
+              })
+            );
+          }
+          if (actions.openWatchSources) {
+            const epTarget = info.next || info.watched || 1;
+            group.appendChild(
+              menuItem("swap", "其他观看方式…", () => {
+                close();
+                actions.openWatchSources(item, epTarget, { sourceRoot: themeRoot });
+              })
+            );
+          }
+          if (desktop && actions.openAnimeCapsule) {
+            group.appendChild(
+              menuItem("layout", "打开看番侧边胶囊", () => {
+                close();
+                actions.openAnimeCapsule(item, info.next || info.watched || 1);
+              })
+            );
+          }
+          if (desktop && actions.openSubtitleTimeline) {
+            group.appendChild(
+              menuItem("list", "浏览剧集台词单", () => {
+                close();
+                actions.openSubtitleTimeline(item, info.next || info.watched || 1);
+              })
+            );
+          }
+          if (info.watched > 0 && actions.stepBack) {
+            group.appendChild(
+              menuItem("undo", `撤回进度至第 ${info.watched - 1} 集`, async () => {
+                close();
+                const seqBefore = mutationSeq;
+                const before = Number(item.watchedEpisodes) || 0;
+                await actions.stepBack(item);
+                if ((Number(item.watchedEpisodes) || 0) === before) {
+                  item.watchedEpisodes = Math.max(0, before - 1);
+                }
+                if (mutationSeq === seqBefore) applyItemMutation(item, { watchedEpisodes: item.watchedEpisodes });
+                else if (onUpdated) onUpdated();
+              })
+            );
+          }
+          if (watchMeta && watchMeta.kind === "streaming" && watchMeta.url && actions.openWeb) {
+            group.appendChild(
+              menuItem("play", watchMeta.siteLabel ? `打开 ${watchMeta.siteLabel} 播放页` : "打开在线播放页", () => {
+                close();
+                actions.openWeb(item, watchMeta.url);
+              })
+            );
+          }
+        });
+        addGroup(right, "记录与讨论", (group) => {
+          if (actions.openComments && /^[1-9]\d*$/.test(item.subjectId) && !item.isSamplePreviewItem) {
+            group.appendChild(menuItem("message", "Bangumi 短评", () => {
+              close();
+              actions.openComments(item, anchorBtn);
+            }));
+          }
+          if (actions.openReviews) {
+            group.appendChild(
+              menuItem("pen", "打开图文手札", () => {
+                close();
+                actions.openReviews(item);
+              })
+            );
+          }
+          if (actions.openRewatch && item.file && !item.isSamplePreviewItem) {
+            const rwBadge = typeof ctx.getRewatchBadge === "function" ? ctx.getRewatchBadge(item) : "";
+            group.appendChild(
+              menuItem("refresh", rwBadge ? `记录二刷 / 重温历程（${rwBadge}）` : "记录二刷 / 重温历程", () => {
+                close();
+                actions.openRewatch(item, () => {
+                  if (onUpdated) onUpdated();
+                });
+              })
+            );
+          }
+          if (actions.openNote) {
+            group.appendChild(
+              menuItem("note", "打开 Markdown 笔记", () => {
+                close();
+                actions.openNote(item);
+              })
+            );
+          }
+        });
+        addGroup(left, "本地与下载", (group) => {
+          if (!desktop && actions.openDownload) {
+            group.appendChild(
+              menuItem("download", "磁力搜索与追番下载助手", () => {
+                close();
+                actions.openDownload(item, () => {
+                  if (onUpdated) onUpdated();
+                });
+              })
+            );
+          }
+          if (desktop && ((item.downloadPath && item.downloadPath !== "无") || (local && local.hasAnyBinding)) && actions.openFolder) {
+            group.appendChild(
+              menuItem("folder", "打开本地番剧文件夹", () => {
+                close();
+                actions.openFolder(item);
+              })
+            );
+          }
+          if (desktop && (actions.openLocalLinker || actions.openLocalDiagnostics)) {
+            const openLinkerFn = actions.openLocalLinker || actions.openLocalDiagnostics;
+            const linkerLabel =
+              local && local.hasMissingMedia
+                ? "关联本地视频（有路径待确认）"
+                : local && local.hasAttentionNeeded
+                ? "关联本地视频（有重集待确认）"
+                : "关联本地视频…";
+            group.appendChild(
+              menuItem(local && local.hasAttentionNeeded ? "alert" : "film", linkerLabel, () => {
+                close();
+                openLinkerFn(item, () => {
+                  if (onUpdated) onUpdated();
+                });
+              })
+            );
+          }
+          if (desktop && info.watched > 0 && local && local.fileCount > 0 && actions.openWatchedCleanup) {
+            group.appendChild(
+              menuItem("trash", "清理已看剧集…", () => {
+                close();
+                actions.openWatchedCleanup(item, () => {
+                  if (onUpdated) onUpdated();
+                });
+              })
+            );
+          }
+        });
+        addGroup(right, "作品资料", (group) => {
+          if (item.subjectId && actions.openTrend) {
+            group.appendChild(
+              menuItem("trend", "查看 Bangumi 评分走势", () => {
+                close();
+                actions.openTrend(item);
+              })
+            );
+          }
+          if (actions.openRelations) {
+            group.appendChild(
+              menuItem("wand", "查看作品关联", () => {
+                close();
+                actions.openRelations(item);
+              })
+            );
+          }
+          if (bgmUrl && actions.openWeb) {
+            group.appendChild(
+              menuItem("link", "查看 Bangumi 条目详情", () => {
+                close();
+                actions.openWeb(item, bgmUrl);
+              })
+            );
+          } else {
+            const refUrl = getReferenceUrl(item);
+            if (refUrl && actions.openWeb) {
+              group.appendChild(
+                menuItem("link", "打开外部参考链接", () => {
+                  close();
+                  actions.openWeb(item, refUrl);
+                })
+              );
+            }
+          }
+          if (actions.editMetadata && item.file && !item.isSamplePreviewItem) {
+            group.appendChild(
+              menuItem("pen", "编辑动画资料…", () => {
+                close();
+                actions.editMetadata(item);
+              })
+            );
+          }
+        });
+        for (const column of [left, right]) if (column.childElementCount) columns.appendChild(column);
+        box.appendChild(columns);
       },
-      { width: 268, alignRight: true }
+      { width: 460, alignRight: true, cls: "bm7-hero-menu" }
     );
   };
 
@@ -2114,7 +2120,16 @@ function renderAnimeStage(host, ctx) {
       const rewatchBadge = typeof ctx.getRewatchBadge === "function" ? ctx.getRewatchBadge(item) : "";
 
       const metaChipEls = [];
-      if (activeScene !== "watching" && item.state) {
+      if (actions.setState) {
+        const stateText = item.state === "抛弃" ? "搁置" : item.state || "观看状态";
+        metaChipEls.push(h("button.bm7-chip.is-glass.bm7-hero-state", {
+          attr:{type:"button",title:"切换观看状态", "aria-haspopup":"dialog", "aria-label":"切换观看状态，当前" + stateText},
+          on:{click:(ev)=>{
+            ev.stopPropagation();
+            openHeroStateMenu(ev.currentTarget, item, () => paintHero({inPlace:true}));
+          }}
+        }, [h("span",{text:stateText}), icon("chevronDown",12)]));
+      } else if (activeScene !== "watching" && item.state) {
         metaChipEls.push(h("span.bm7-chip.is-glass", { text: item.state === "抛弃" ? "搁置" : item.state }));
       }
       if (item.year) {
@@ -2719,7 +2734,13 @@ function renderAnimeStage(host, ctx) {
   const roxyArea = h("div.bm7-area-roxy");
   grid.appendChild(roxyArea);
   let roxyNoteCtrl = null;
-  if (themeRoot.getAttribute("data-bm7-theme") === "roxy" && appearance.roxyArt !== false) {
+  const syncRoxyNote = () => {
+    if (themeRoot.getAttribute("data-bm7-theme") !== "roxy" || appearance.roxyArt === false) {
+      roxyArea.replaceChildren();
+      roxyNoteCtrl = null;
+      return;
+    }
+    if (roxyNoteCtrl) return;
     roxyNoteCtrl = renderRoxyHandbookCard(roxyArea, {
       items,
       localNewCount: downloadedPool.length,
@@ -2731,7 +2752,8 @@ function renderAnimeStage(host, ctx) {
         }
       }
     });
-  }
+  };
+  syncRoxyNote();
 
   /* ---------------- 3. 次级板块按需挂载器（随机看一集 / 侧栏 / 个人片单） ---------------- */
   let pickPanelEl = null;
@@ -3176,6 +3198,14 @@ function renderAnimeStage(host, ctx) {
 
   const controller = {
     el: stage,
+    updateAppearance(next) {
+      const rigChanged = ["theme","roxyArt","roxyGaze","motionLevel","roxyHat"]
+        .some(key => next[key] !== appearance[key]);
+      Object.assign(appearance, next);
+      syncRoxyNote();
+      if (rigChanged) syncRoxySideRig();
+      themeRoot._bm8GlowMotion?.refresh?.();
+    },
     applyItemMutation,
     openInsights: (tab) => openAnimeInsightsDrawer(themeRoot, ctx, tab),
     switchScene: (nextVal) => {

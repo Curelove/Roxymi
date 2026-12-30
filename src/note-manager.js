@@ -405,6 +405,9 @@ function buildNoteContent(info, options = {}) {
     info.JP,
     emptyOpt
   );
+  if (Array.isArray(info.titleAliases) && info.titleAliases.length) {
+    addYamlField(yaml, "番名别名", info.titleAliases.join(" | "));
+  }
   addYamlField(
     yaml,
     "cover",

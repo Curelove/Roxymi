@@ -70,6 +70,7 @@ function createReader(art,dispose,wake,reduced){
  const back=sheet.clone();for(let i=0;i<back.attributes.uv.count;i++)back.attributes.uv.setX(i,1-back.attributes.uv.getX(i));
  const second=add(flip,back,mat(0xffffff,{map:maps[3],side:T.BackSide}),0,0,0,1,1,1);
  const serif='"Source Han Serif SC","SimSun",serif',sans='"Microsoft YaHei",sans-serif';
+ let source=null,closing=false;
  let bookItem,content=[],index=0,pending=0,open=0,progress=0,direction=0,onInfo=null,serial=0,coverImage=null,single=false,visible=false;
  const state=()=>({index,total:content.length,single,description:content.slice(index,index+(single?1:2)).map(p=>[p.heading,...(p.lines||[]),...(p.rows||[]).map(r=>r.join(" "))].join("\n")).join("\n")});
  function draw(map,idx){
@@ -84,6 +85,16 @@ function createReader(art,dispose,wake,reduced){
    c.font=weight+" "+size+"px "+font;c.fillStyle=col;c.fillText(String(t),x,y,max)
   }
   if(idx<0){
+   const img=coverImage||source?.img;
+   if(img?.width){
+    const iw=img.naturalWidth||img.width,ih=img.naturalHeight||img.height;
+    const k=Math.max(W/iw,H/ih);
+    c.drawImage(img,(W-iw*k)/2,(H-ih*k)/2,iw*k,ih*k);
+    const g=c.createLinearGradient(0,0,W,0);
+    g.addColorStop(0,"#14111a99");g.addColorStop(.046,"#f5d7b33b");g.addColorStop(.24,"#fff5d300");
+    c.fillStyle=g;c.fillRect(0,0,W,H);c.strokeStyle="#ffedba99";c.lineWidth=7;c.strokeRect(5,5,W-10,H-10);
+    map.needsUpdate=true;wake();return
+   }
    c.fillStyle="#263953";c.fillRect(0,0,W,H);c.strokeStyle="#dfbe84";c.lineWidth=6;c.strokeRect(58,58,W-116,H-116);
    c.textAlign="center";text(a.title,W/2,765,69,"#ffe9bf",700,serif,1050);text("星 穹 档 案 馆",616,1430,35,"#dfbe84");
   }else{
@@ -126,7 +137,8 @@ function createReader(art,dispose,wake,reduced){
  function paint(){
   draw(maps[0],index);draw(maps[1],index+1);draw(maps[4],-1);onInfo?.(state())
  }
- function read(a,callback){
+ function read(a,callback,origin=null){
+  source=origin;closing=false;
   const id=++serial;bookItem=a;index=0;open=0;direction=0;visible=true;onInfo=callback;
   coverImage?.close?.();coverImage=null;
   content=sections(a,"").pages;
@@ -156,7 +168,7 @@ function createReader(art,dispose,wake,reduced){
   })()
  }
  function turn(sign){
-  if(!visible||direction!==0||!bookItem)return;
+  if(!visible||closing||direction!==0||!bookItem)return;
   pending=index+(single?1:2)*sign;if(pending<0||pending>=content.length)return;
   if(reduced||single){index=pending;paint();return}
   direction=sign;progress=0;
@@ -173,14 +185,28 @@ function createReader(art,dispose,wake,reduced){
   if(!visible)return;
   const narrow=w<766||w/h<1.02;
   if(single!==narrow){single=narrow;direction=0;if(!single)index-=index%2;paint()}
-  open=reduced||single?1:Math.min(1,open+dt*1.04);
-  const t=ease(open);
+  open=reduced?(closing?0:1):clamp(open+(closing?-dt*1.93:dt*1.19));
+  if(!open&&closing){clear();return}
+  const t=ease(open),lift=ease(open/.75);
   screen.material.opacity=.54*t;
   const span=Math.max(1.12/(1-Math.min(.53,150/h)),(single?.9:1.79)*h/w);
   cam.aspect=w/h;cam.position.set(0,0,span/(2*Math.tan(cam.fov*PI/360)));cam.updateProjectionMatrix();
-  book.position.set(single?.39:-(1-t)*.36,0,0);book.rotation.set(-.03*t,.04*(1-t),.11*(1-t));book.scale.setScalar(.54+.46*t);
-  left.rotation.y=(1-t)*(PI-.16)+.048*t;right.rotation.y=-.048;
+  const scale=source?Math.min(.99,source.height*span/1.054):.045;
+  const u=scale+(1-scale)*lift;
+  const x=source?(source.x-.5)*span*cam.aspect-(single?-.39:.40)*scale:-.35;
+  const y=source?(.5-source.y)*span:0;
+  book.position.set(x*(1-lift)+(single?.39:0)*lift,y*(1-lift)+.046*Math.sin(lift*PI),0);
+  book.rotation.set(-.03*t,.14*(1-lift),.052*(1-lift));
+  book.scale.set(u*(1-.084*(1-lift)),u,u);
+  const unfold=ease((open-(source?.24:.09))/(source?.76:.91));
+  left.rotation.y=single?.048:(1-unfold)*(PI-.02)+.048*unfold;right.rotation.y=-.048;
   right.visible=!single;
+  if(single){
+   cover.rotation.y=0;cover.position.z=.008;cover.material.transparent=true;cover.material.opacity=1-ease((open-.37)/.48);
+   cover.visible=!!source&&cover.material.opacity>.002
+  }else{
+   cover.position.z=-.071;cover.rotation.y=PI;cover.material.opacity=1;cover.material.transparent=false;cover.visible=true
+  }
   if(direction){
    progress=Math.min(1,progress+dt*1.73);
    const f=ease(direction>0?progress:1-progress);
@@ -195,7 +221,12 @@ function createReader(art,dispose,wake,reduced){
   flip.visible=!!direction;
   gl.clearDepth();gl.autoClear=false;gl.render(scene,cam);gl.autoClear=true
  }
- function hide(){++serial;visible=false;coverImage?.close?.();coverImage=null;bookItem=null;content=[];onInfo=null;wake()}
- return {read,turn,render,hit,hide,get active(){return visible},get moving(){return visible&&(direction!==0||open<1)},close(){hide();dispose(scene)}}
+ function clear(){++serial;visible=false;closing=false;source=null;coverImage?.close?.();coverImage=null;bookItem=null;content=[];onInfo=null;wake()}
+ function hide(){
+  if(!visible)return;
+  if(reduced||!source){clear();return}
+  ++serial;onInfo=null;closing=true;wake()
+ }
+ return {read,turn,render,hit,hide,get active(){return visible&&!closing},get moving(){return visible&&(closing||direction!==0||open<1)},close(){clear();dispose(scene)}}
 }
 module.exports={createReader,sections,describe};

@@ -327,6 +327,12 @@ async function main() {
   fs.copyFileSync(path.join(DESKTOP_ROOT, "app", "renderer.bundle.js"), path.join(appBundleDir, "renderer.bundle.js"));
 
   fs.copyFileSync(path.join(REPO_ROOT, "src", "release-channel.js"), path.join(appDir, "release-channel.js"));
+  // Compile from source using the Windows .NET Framework compiler. A failed
+  // build must not produce a client that cannot install its next update.
+  const csc = path.join(process.env.SystemRoot,"Microsoft.NET","Framework64","v4.0.30319","csc.exe");
+  execFileSync(csc,["/nologo","/target:winexe","/optimize+","/reference:System.Web.Extensions.dll",
+    "/out:"+path.join(appDir,"Roxymi.Update.exe"),path.join(DESKTOP_ROOT,"scripts","RoxymiUpdate.cs")],
+    {windowsHide:true,stdio:"inherit"});
   // 3. Copy resources/app.ico and resources/assets/
   fs.copyFileSync(icoPath, path.join(resRoot, "app.ico"));
   const assetsSrc = path.join(DESKTOP_ROOT, "resources", "assets");

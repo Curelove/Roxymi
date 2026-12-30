@@ -63,6 +63,21 @@ function getAppearance(plugin) {
   return normalizeAppearance(raw);
 }
 
+// Include detached Obsidian windows without holding references to closed leaves.
+function applyDeskPreferences(plugin, patch) {
+  if (!plugin || plugin.unloaded || typeof document === "undefined") return;
+  const documents = new Set([document]);
+  plugin.app?.workspace?.iterateAllLeaves?.(leaf => {
+    const doc = leaf.view?.containerEl?.ownerDocument;
+    if (doc) documents.add(doc);
+  });
+  for (const doc of documents) {
+    for (const desk of doc.querySelectorAll(".curator-desk-root")) {
+      desk._deskRuntime?.applyPreferences?.(plugin, patch);
+    }
+  }
+}
+
 async function saveAppearance(plugin, next) {
   if (!plugin || !plugin.settings) return;
   const norm = normalizeAppearance(next);
@@ -75,6 +90,7 @@ async function saveAppearance(plugin, next) {
   Object.assign(target, norm);
   plugin.settings.archiveVisualTheme = norm.theme === "follow" ? "obsidian" : norm.theme;
   plugin.settings.archiveDynamicThemeMotion = norm.motion !== false;
+  applyDeskPreferences(plugin, {appearance:norm});
   await plugin.saveSettings();
   const cap = getDesktopCapsuleService();
   if (cap) cap.broadcastToCapsuleWindow(plugin);
@@ -1385,6 +1401,7 @@ function createGameStageContext(plugin, vaultAnimeItems, rerender, extraOpts = {
 module.exports = {
   getAppearance,
   saveAppearance,
+  applyDeskPreferences,
   invalidateLocalFolderCache,
   createLiveRoomProvider,
   buildWatchHistoryEvents,

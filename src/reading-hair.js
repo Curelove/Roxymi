@@ -7,6 +7,8 @@ const T=require("three");
 const coords=String.raw`
 varying vec4 lockUV;
 varying vec4 lockView;
+attribute float braidContact;
+varying float lockShade;
 vec4 mapLock(vec2 uv){
  if(uv.y>.0105&&uv.y<.5075){
   float id=floor(uv.x/.165);
@@ -101,7 +103,20 @@ const colorPass=String.raw`
   // Relax the broad cylindrical specular, keeping separation at crossings.
   vec3 pigment=mix(outgoingLight,vec3(.175,.213,.408),.3-.12*dark);
   pigment*=fold*(.77+.241*smoothstep(.387,.541,key)+.038*broad);
-  if(plait)pigment*=.91+.08*smoothstep(.38,.49,key);
+  if(plait){
+   // Broad cel planes, a denser return under the crossover and a narrow
+   // grazing bounce. The side of each ridge is attached to its own UV.
+   float plane=smoothstep(.405,.495,key);
+   float lip=smoothstep(.764,.852,key);
+   pigment=mix(pigment,vec3(.123,.153,.337),.22);
+   pigment*=.687+.244*plane+.093*lip;
+   pigment+=vec3(.037,.042,.11)*(1.-smoothstep(.085,.42,facing))*plane;
+  }
+  if(plait){
+   float contact=smoothstep(.19,.88,lockShade);
+   pigment*=1.-contact*vec3(.48,.435,.374);
+   pigment+=vec3(.024,.036,.078)*smoothstep(.12,.19,lockShade)*(1.-smoothstep(.19,.61,lockShade))*stripe;
+  }
   float cut=strokes.r*(.74+.26*dark);
   pigment*=1.-.54*cut;
   pigment+=vec3(.096,.124,.205)*strokes.g*(.55+.45*stripe);
@@ -110,7 +125,13 @@ const colorPass=String.raw`
   pigment*=1.-canopy*.13;
   // Broken reflected streaks stay attached to the clump as the head turns.
   float ridge=(1.-smoothstep(.014,.051,abs(y-1.446+.008*sin(12.56637*x+t*4.))));
-  float sheen=(plait?(.23*broad+.77*thin):ridge)*stripe;
+  float sheen=(plait?(.18*broad+.56*thin):ridge)*stripe;
+  if(plait){
+   float g=dot(fiber,H)+.028*cos(x*18.+entry);
+   float silk=1.-smoothstep(.018,.065,abs(g+.048));
+   float arc=smoothstep(.62,.81,key)*silk*(1.-strokes.r);
+   pigment+=vec3(.135,.151,.228)*arc*(.33+.91*strokes.g);
+  }
   pigment+=vec3(.092,.115,.187)*sheen*(.32+strokes.g*1.2)*(1.-strokes.r);
   float glint=strokes.b*(.15+.85*smoothstep(.27,.84,key))*(.72+.28*broad);
   // Two tapered accents along each upper outward curl. The silhouette is
@@ -126,7 +147,7 @@ const colorPass=String.raw`
    fleck+=(1.-smoothstep(.009*taperB-aa,.009*taperB+aa,abs(spot.x-.036)))*smoothstep(.0,.32,taperB);
    glint=max(glint,fleck*smoothstep(.0,.22,tip)*(.38+.45*stripe));
   }
-  pigment+=vec3(.39,.428,.53)*glint;
+  pigment+=vec3(.39,.428,.53)*glint*(1.-.79*lockShade);
   float contour=1.-smoothstep(.012,.135,facing);
   pigment=mix(pigment,vec3(.038,.048,.125),.59*contour);
   outgoingLight=mix(outgoingLight,pigment,level);
@@ -134,26 +155,78 @@ const colorPass=String.raw`
 }
 `;
 
+// Each plait consists of three interleaved UV strips. Estimate occlusion
+// from neighbouring cross sections once in rest space. The resulting
+// contact shadows stay on the actual overlaps through movement and turns.
+function shadePlaits(g){
+ const {position,uv}=g.attributes;
+ const groups=Array.from({length:6},()=>new Map());
+ const values=new Float32Array(uv.count);
+ for(let i=0;i<uv.count;i++){
+  const v=uv.getY(i);
+  if(v<.0105||v>.5075)continue;
+  const group=groups[Math.floor(uv.getX(i)/.165)];
+  if(!group)continue;
+  if(!group.has(v))group.set(v,[]);
+  group.get(v).push(i)
+ }
+ const point=new T.Vector3();
+ const strips=groups.map(group=>[...group].sort((a,b)=>a[0]-b[0]).map(([,row])=>{
+  const centre=new T.Vector3();
+  row.sort((a,b)=>uv.getX(a)-uv.getX(b));
+  for(let j=1;j<row.length;j++)centre.add(point.fromBufferAttribute(position,row[j]));
+  centre.divideScalar(Math.max(1,row.length-1));
+  let radius=0;
+  for(const i of row)radius+=centre.distanceTo(point.fromBufferAttribute(position,i))/row.length;
+  return {centre,radius,row}
+ }));
+ const normal=new T.Vector3(),ray=new T.Vector3();
+ for(let id=0;id<6;id++){
+  const strip=strips[id];
+  for(let j=0;j<strip.length;j++){
+   const {row,centre}=strip[j];
+   for(const i of row){
+    point.fromBufferAttribute(position,i);
+    normal.subVectors(point,centre).normalize();
+    let shade=0;
+    for(let n=1;n<=2;n++){
+     const neighbour=strips[id-id%3+(id+n)%3];
+     for(let r=Math.max(0,j-3);r<=Math.min(j+3,neighbour.length-1);r++){
+      const k=neighbour[r];
+      ray.subVectors(k.centre,point);
+      const d=ray.length();
+      const facing=T.MathUtils.smoothstep(ray.dot(normal)/Math.max(.0001,d),-.54,.57);
+      shade=Math.max(shade,(1-T.MathUtils.smoothstep(d-k.radius,-.001,.019))*(.45+.55*facing))
+     }
+    }
+    values[i]=shade
+   }
+  }
+ }
+ g.setAttribute("braidContact",new T.BufferAttribute(values,1))
+}
+
 function installHair(character){
  const mesh=character?.getObjectByName("Atlas_Weave");
  if(!mesh?.material?.map||!mesh.geometry?.attributes.uv)return ()=>{};
  const mat=mesh.material,compile=mat.onBeforeCompile,key=mat.customProgramCacheKey;
  const brush=brushSheet();
- mat.customProgramCacheKey=()=>key.call(mat)+"-woven-v11a";
+ shadePlaits(mesh.geometry);
+ mat.customProgramCacheKey=()=>key.call(mat)+"-woven-v15";
  mat.onBeforeCompile=function(s,gl){
   compile.call(this,s,gl);
   const pos="#include <project_vertex>",out="#include <opaque_fragment>";
   if(!s.vertexShader.includes(pos)||!s.fragmentShader.includes(out))throw Error("Missing Three shader hooks for woven hair");
   s.uniforms.lockBrush={value:brush};
-  s.vertexShader=coords+s.vertexShader.replace(pos,pos+"\nlockUV=mapLock(uv);lockView=vec4(mvPosition.xyz,position.y);");
-  s.fragmentShader="uniform sampler2D lockBrush;varying vec4 lockUV;varying vec4 lockView;\n"+s.fragmentShader.replace(out,colorPass+out)
+  s.vertexShader=coords+s.vertexShader.replace(pos,pos+"\nlockUV=mapLock(uv);lockShade=braidContact;lockView=vec4(mvPosition.xyz,position.y);");
+  s.fragmentShader="uniform sampler2D lockBrush;varying float lockShade;varying vec4 lockUV;varying vec4 lockView;\n"+s.fragmentShader.replace(out,colorPass+out)
  };
  mat.needsUpdate=true;
  let done=false;
  return ()=>{
   if(done)return;done=true;
   mat.onBeforeCompile=compile;mat.customProgramCacheKey=key;mat.needsUpdate=true;
-  brush.dispose()
+  mesh.geometry.deleteAttribute("braidContact");brush.dispose()
  }
 }
 module.exports={installHair};

@@ -4,8 +4,8 @@
 
 ### 选择下载文件
 
-- **Windows 10 / 11 x64** 建议下载 `Roxymi-Setup-1.2.0-beta.1-win-x64.exe`，退出旧版后双击安装。已有安装版可选原目录。
-- 便携使用请完整解压 `Roxymi-v1.2.0-beta.1-win-x64.zip`，打开文件夹内的 `Bangumi-Manager.exe`。安装版和便携版任选一种。
+- **Windows 10 / 11 x64** 建议下载 `Roxymi-Setup-1.2.0-beta.2-win-x64.exe`，退出旧版后双击安装。已有安装版可选原目录。
+- 便携使用请完整解压 `Roxymi-v1.2.0-beta.2-win-x64.zip`，打开文件夹内的 `Bangumi-Manager.exe`。安装版和便携版任选一种。
 - **Obsidian** 请保留插件目录名 `bangumi-manager`，仅更新同一版本的 `main.js` 和 `manifest.json`，保留原有设置和笔记。
 - Windows 包暂未签名。请从本仓库下载，可用 `SHA256SUMS.txt` 核对文件。首次试用建议先备份档案。
 
@@ -17,7 +17,7 @@
 - 追番任务可交给 qBittorrent 或兼容 aria2 的下载工具，包含 FluxDown 和 Motrix 的连接预设。请使用自己有权下载的内容。
 
 
-[获取测试版](https://github.com/Curelove/Roxymi/releases/tag/v1.2.0-beta.1) · [桌面版使用说明](desktop/桌面版使用说明.md)
+[获取测试版](https://github.com/Curelove/Roxymi/releases/tag/v1.2.0-beta.2) · [桌面版使用说明](desktop/桌面版使用说明.md)
 
 ## 从源码构建
 
@@ -164,6 +164,12 @@ https://github.com/Curelove/Roxymi
 - **致谢**：早期动画库目录设计思路曾参考 UP 主「一般の智人」的教程《Obsidian + Bangumi 动画库搭建与实时追番教程》及 [@北漠海](https://github.com/beimohai/Bangumi-to-obsidian-lite) 的开源脚本项目，谨致谢忱。
 
 ---
+
+## 支持作者
+
+如果洛琪米让你更享受整理收藏和追番的过程，欢迎通过[爱发电](https://afdian.com/a/curelove)支持我继续维护它。可以用微信或支付宝扫码。赞助完全自愿，所有功能都可免费使用。感谢你的支持，也欢迎直接反馈遇到的问题。
+
+<a href="https://afdian.com/a/curelove"><img src="assets/support/curelove.png" alt="Curelove 的爱发电赞助二维码，可用微信或支付宝扫码" width="260"></a>
 
 ## 本地开发与构建
 

@@ -7,8 +7,6 @@ const {
   reconcileVoiceCollectionWithVault
 } = require("./multi-hall-archive-service");
 const {
-  checkRoxyHdPortraitsStatus,
-  downloadRoxyHdPortraitPack,
   normalizeRoxy2DModeSettings,
   resetRoxyGestureMemory
 } = require("./roxy-mascot-service");
@@ -1283,6 +1281,18 @@ module.exports = function createSettingsTabClass({
   // 按用户常见需求跨章汇总（不改动原始页面章节结构）
   const SETTINGS_INTENT_GROUPS = [
     {
+      key: "intent-track",
+      label: "记录进度与手札",
+      hint: "调整看完判定、快捷记录和手札设置",
+      match: rec => /进度|看完|手札|观片|闪卡|断点|重刷|台词|观看状态/.test(rec.origNameText)
+    },
+    {
+      key: "intent-sync",
+      label: "连接账号与同步",
+      hint: "账号、凭据与数据同步",
+      match: rec => /令牌|授权|账号|同步|凭据|Bangumi ID|私密/.test(rec.origNameText)
+    },
+    {
       key: "intent-play",
       label: "播放与在线观看",
       hint: "本地动画目录、播放器联动、即点即看在线源与云盘（B站映射 / Animeko·Kazumi / OpenList·WebDAV·NAS）",
@@ -1305,12 +1315,12 @@ module.exports = function createSettingsTabClass({
       hint: "追番下载助手、漫猫检索、自动追更管理、qBittorrent 与新下载默认保存目录",
       match: (rec) => {
         const n = rec.origNameText || "";
-        return rec.sectionTitle === "追番下载与自动追更" || /本地动画根目录|新下载默认保存目录/.test(n);
+        return rec.sectionTitle === "追番下载与自动追更" || /本地动画根目录|新下载默认保存目录|下载器|自动追更|订阅|RSS/.test(n);
       }
     },
     {
       key: "intent-ratings",
-      label: "评分与榜单同步",
+      label: "比较评分与榜单",
       hint: "Bangumi ID、精确评分、国际四站评分源、同步间隔、Netaba 评分图与榜单数量",
       match: (rec) => {
         const n = rec.origNameText || "";
@@ -1322,7 +1332,7 @@ module.exports = function createSettingsTabClass({
     },
     {
       key: "intent-appearance",
-      label: "外观与洛琪希",
+      label: "调整外观与角色",
       hint: "番剧档案馆外观主题、洛琪希记录员、侧边栏入口与布局",
       match: (rec) => {
         const n = rec.origNameText || "";
@@ -1334,7 +1344,7 @@ module.exports = function createSettingsTabClass({
     },
     {
       key: "intent-folders",
-      label: "目录与数据维护",
+      label: "整理目录与数据",
       hint: "全部仓库目录、跨设备自动识别、路径迁移、旧版笔记升级与批量维护",
       match: (rec) => {
         const n = rec.origNameText || "";
@@ -1346,7 +1356,7 @@ module.exports = function createSettingsTabClass({
     },
     {
       key: "intent-halls",
-      label: "画册、游戏与直播",
+      label: "管理其他收藏",
       hint: "画册 Pixiv 搜图、游戏侧边手札胶囊、角色与音声目录及 B 站直播监测",
       match: (rec) => {
         const n = rec.origNameText || "";
@@ -1807,11 +1817,12 @@ module.exports = function createSettingsTabClass({
     container.empty();
     container.addClass("bgm-settings-root-container");
     container.classList.toggle("is-bgm-brief-desc", this.isBriefDescriptionsEnabled());
+    this._desktopSettingsIndex = null;
     const topHudMount = container.createDiv("bgm-settings-top-hud-mount");
     if (this.plugin.settings.mode === "lazy") {
       const lazyHead = topHudMount.createDiv("bgm-settings-lazy-head");
       lazyHead.createEl("h2", {
-        text: "Bangumi \u8FFD\u756A\u7BA1\u7406\u5668"
+        text: "快速开始"
       });
       this.createBriefToggleButton(lazyHead, container);
       this.displayLazyMode(container);
@@ -2862,65 +2873,16 @@ module.exports = function createSettingsTabClass({
     return setting;
   }
 
-  addRoxyHdPackSetting(container) {
-    const roxyModeInfo = normalizeRoxy2DModeSettings(this.plugin);
-    const hdStatus = roxyModeInfo.hdStatus;
-
-    new Setting(container)
-      .setName("洛琪希高清立绘扩展包")
-      .setDesc(
-        hdStatus.installed
-          ? `当前状态：✓ 已安装本地高清立绘扩展包（${hdStatus.foundCount}/${hdStatus.totalCount} 张透明立绘已就绪），已在番剧档案馆启用高清立绘伴读形象。`
-          : `当前状态：未下载高清立绘扩展包（已存在 ${hdStatus.foundCount}/${hdStatus.totalCount} 张），当前自动使用内置轻量像素形象。点击右侧按钮可一键下载 7 张高清透明立绘到本地插件目录，自动解锁高清形象。`
-      )
-      .addButton((button) => {
-        button
-          .setButtonText(hdStatus.installed ? "重新校验 / 补全立绘包" : "一键下载高清立绘包")
-          .setCta()
-          .onClick(async () => {
-            button.setDisabled(true);
-            button.setButtonText("正在下载...");
-            try {
-              const res = await downloadRoxyHdPortraitPack(this.plugin, (done, total) => {
-                button.setButtonText(`下载中 (${done}/${total})...`);
-              });
-              if (res && res.success) {
-                new Notice("洛琪希高清立绘扩展包（7 张 PNG）已下载就位！", 5000);
-                this.plugin.settings.enableRoxy2DMascotMaster = true;
-                this.plugin.settings.roxyForceLightweight2D = false;
-                this.plugin.settings.enableRoxy2DMascot = true;
-                await this.plugin.saveSettings();
-                await this.plugin.refreshOpenDashboardViews();
-                this.display();
-              } else {
-                new Notice(
-                  `高清立绘包下载未全部完成（成功 ${res?.downloaded || 0}/${res?.total || 7}），请检查网络后重试。`,
-                  6000
-                );
-                button.setDisabled(false);
-                button.setButtonText("重试下载立绘包");
-              }
-            } catch (err) {
-              new Notice(`下载高清立绘包失败：${err?.message || err}`, 6000);
-              button.setDisabled(false);
-              button.setButtonText("重试下载立绘包");
-            }
-          });
-      });
-
-    return hdStatus;
-  }
-
   displayLazyMode(container) {
     this.addIntroDescription(
       container,
-      "欢迎使用 洛琪米。以下按开馆顺序整理了从导入作品、确认保存目录到解锁完整视觉体验的五个步骤，跟着顺序操作即可快速建立您的专属追番档案馆。切换使用模式只改变设置页展示内容，不会修改任何已有数据。"
+      "先导入作品并确认保存目录。需要设置播放器、下载器或同步规则时，选择专业模式。"
     );
 
     new Setting(container)
       .setName("使用模式")
       .setDesc(
-        "当前为面向初次上手与日常使用的快速开始指南；需要调整进阶联动与深度规则时可随时切换至专业模式。"
+        "切换模式只改变显示哪些设置，保留已有配置。"
       )
       .addDropdown((dropdown) => {
         dropdown.addOptions({
@@ -3070,19 +3032,8 @@ module.exports = function createSettingsTabClass({
       });
     }
 
-    // 四、下载扩展包
     container.createEl("h3", {
-      text: "四、下载伴读立绘（可选）"
-    });
-    this.addStepGuideNote(
-      container,
-      "如果希望使用高清透明伴读立绘，可以按需下载扩展包。跳过这一步也能正常使用档案馆。"
-    );
-
-    this.addRoxyHdPackSetting(container);
-    // 五、进入番剧档案馆
-    container.createEl("h3", {
-      text: "五、进入番剧档案馆"
+      text: isStandaloneDesktop() ? "三、进入番剧档案馆" : "四、进入番剧档案馆"
     });
     this.addStepGuideNote(
       container,
@@ -3103,6 +3054,7 @@ module.exports = function createSettingsTabClass({
 
     this.addDesktopWindowThemeSetting(container);
     this.addReadingSceneSetting(container);
+    this.addMascotSwitch(container);
 
     if (!isMobile) {
       this.addAnimeCompanionSettings(container, true);
@@ -3328,6 +3280,7 @@ module.exports = function createSettingsTabClass({
     const hostMount = topHudMount || container.createDiv("bgm-settings-top-hud-mount");
     hostMount.empty();
 
+    const desktopRail = container.classList.contains("bm-desktop-settings-host");
     const hud = hostMount.createDiv("bgm-settings-sticky-hud");
     const topRow = hud.createDiv("bgm-settings-hud-top");
 
@@ -3891,9 +3844,9 @@ module.exports = function createSettingsTabClass({
 
       if (isIntentFilterActive && !isAnchorFocusActive && activeIntent) {
         intentBarText.empty();
-        intentBarText.appendText("已按「");
+        intentBarText.appendText("「");
         intentBarText.createEl("strong", { text: activeIntent.label });
-        intentBarText.appendText(`」跨章汇总 ${visibleItemCount} 项相关设置（原始分组未改动）`);
+        intentBarText.appendText(`」共 ${visibleItemCount} 项`);
         intentBar.classList.add("is-visible");
       } else {
         intentBar.classList.remove("is-visible");
@@ -3953,7 +3906,48 @@ module.exports = function createSettingsTabClass({
       searchInput.focus();
     };
 
-    rebuildCompassChips();
+    if (desktopRail) {
+      // The desktop shell already owns chapter navigation. Keep just one task filter.
+      compassRail.hidden = true;
+      searchCapsule.hidden = true;
+      const select = topRow.createEl("select", {cls:"bm-sc-task-select"});
+      select.setAttribute("aria-label", "按用途筛选设置");
+      select.createEl("option",{text:"按用途筛选"}).value = "all";
+      intentBuckets.forEach(bucket => {
+        select.createEl("option", {text:bucket.label}).value = bucket.key;
+      });
+      select.value = this._savedBrowseMode === "intent" ? this._savedFocusIntentKey : "all";
+      const applySelection = (title, intent = "all") => {
+        searchInput.value = "";
+        this._savedSpotlightQuery = "";
+        this._savedFocusTargetAnchor = "";
+        this._savedBrowseMode = intent === "all" ? "module" : "intent";
+        this._savedFocusIntentKey = intent;
+        select.value = intent;
+        const sec = sections.find(x => x.title === title && x.items.length);
+        this._savedFocusSectionKey = sec?.key || "all";
+        applyFilterAndHighlight();
+      };
+      select.onchange = () => {
+        applySelection("",select.value);
+        container.dispatchEvent(new CustomEvent("bm-sc-task-changed"));
+      };
+      intentResetBtn.onclick = () => {
+        applySelection("");
+        container.dispatchEvent(new CustomEvent("bm-sc-task-changed"));
+      };
+      this._desktopSettingsIndex = {
+        selectChapter: title => applySelection(title),
+        search: q => indexedItems.flatMap(rec => {
+          const result = scoreSettingFuzzyMatch(q,rec);
+          return result.matched && rec.origNameText ? [{
+            name:rec.origNameText, chapter:rec.sectionTitle, el:rec.el, score:result.score
+          }] : [];
+        })
+      };
+    } else {
+      rebuildCompassChips();
+    }
     applyFilterAndHighlight();
   }
 
@@ -4241,144 +4235,21 @@ module.exports = function createSettingsTabClass({
     }
   }
 
-  addRoxyMascotSettings(container) {
-    const hdStatus = this.addRoxyHdPackSetting(container);
-
-    const isMasterOn = this.plugin.settings.enableRoxy2DMascotMaster !== false;
-    const isHdMascotOn = isMasterOn && hdStatus.installed && Boolean(this.plugin.settings.enableRoxy2DMascot);
-    const isPixelModeOn = isMasterOn && Boolean(this.plugin.settings.roxyForceLightweight2D);
-
+  addMascotSwitch(container) {
+    const {masterEnabled} = normalizeRoxy2DModeSettings(this.plugin);
     new Setting(container)
-      .setName("启用二维馆藏记录员")
-      .setDesc(
-        "在番剧档案馆右下角启用洛琪希馆藏记录员。此项为启用下方「高清立绘版洛琪希」或「轻量像素形象洛琪希」的前置总开关；关闭此项时，下方两个形象设置将灰显且不可点击。"
-      )
-      .addToggle((toggle) => {
-        toggle.setValue(isMasterOn);
-        toggle.onChange(async (value) => {
-          this.plugin.settings.enableRoxy2DMascotMaster = value;
-          if (value) {
-            if (!this.plugin.settings.enableRoxy2DMascot && !this.plugin.settings.roxyForceLightweight2D) {
-              if (hdStatus.installed) {
-                this.plugin.settings.enableRoxy2DMascot = true;
-                this.plugin.settings.roxyForceLightweight2D = false;
-              } else {
-                this.plugin.settings.enableRoxy2DMascot = false;
-                this.plugin.settings.roxyForceLightweight2D = true;
-              }
-            }
-            if (this.plugin._roxyCoordinator) {
-              this.plugin._roxyCoordinator.sessionHidden2D = false;
-            }
-          }
-          await this.saveAndRefreshDashboard();
-          this.display();
-        });
-      });
+      .setName("启用二维馆藏记录员（看板娘）")
+      .setDesc("在二维档案馆右下角显示看板娘。默认使用像素版洛琪希，优先显示自定义角色立绘。")
+      .addToggle(toggle => toggle.setValue(masterEnabled).onChange(async value => {
+        this.plugin.settings.enableRoxy2DMascotMaster = value;
+        if (value && this.plugin._roxyCoordinator) this.plugin._roxyCoordinator.sessionHidden2D = false;
+        await this.saveAndRefreshMascot();
+      }));
 
-    const disableHdToggle = !isMasterOn || !hdStatus.installed;
-    const hdToggleTooltip = !isMasterOn
-      ? "请先开启前置开关“启用二维馆藏记录员”"
-      : !hdStatus.installed
-        ? "需要先下载“洛琪希高清立绘扩展包”"
-        : "";
+  }
 
-    const hdMascotSetting = new Setting(container)
-      .setName("启用高清立绘版洛琪希")
-      .setDesc(
-        "在番剧档案馆右下角使用高清立绘版洛琪希形象。需先开启前置「启用二维馆藏记录员」并已安装高清立绘扩展包，与下方「启用轻量像素形象洛琪希」互斥切换。"
-      )
-      .addToggle((toggle) => {
-        toggle.setValue(isHdMascotOn);
-        toggle.setDisabled(disableHdToggle);
-        if (toggle.toggleEl) {
-          toggle.toggleEl.classList.toggle("is-disabled", disableHdToggle);
-          const inp = toggle.toggleEl.querySelector("input");
-          if (inp) inp.disabled = disableHdToggle;
-          if (hdToggleTooltip) {
-            toggle.toggleEl.title = hdToggleTooltip;
-            toggle.toggleEl.setAttribute("aria-label", hdToggleTooltip);
-          }
-        }
-        toggle.onChange(async (value) => {
-          if (!isMasterOn || !hdStatus.installed) {
-            return;
-          }
-          if (value) {
-            this.plugin.settings.enableRoxy2DMascot = true;
-            this.plugin.settings.roxyForceLightweight2D = false;
-            if (this.plugin._roxyCoordinator) {
-              this.plugin._roxyCoordinator.sessionHidden2D = false;
-            }
-          } else {
-            this.plugin.settings.enableRoxy2DMascot = false;
-            this.plugin.settings.roxyForceLightweight2D = true;
-          }
-          await this.saveAndRefreshDashboard();
-          this.display();
-        });
-      });
-    hdMascotSetting.setDisabled(disableHdToggle);
-    if (disableHdToggle) {
-      hdMascotSetting.settingEl.classList.add("is-roxy-sub-disabled");
-      if (hdToggleTooltip) {
-        hdMascotSetting.settingEl.title = hdToggleTooltip;
-        if (hdMascotSetting.controlEl) hdMascotSetting.controlEl.title = hdToggleTooltip;
-      }
-    }
-
-    const disablePixelToggle = !isMasterOn;
-    const pixelToggleTooltip = !isMasterOn
-      ? "请先开启前置开关“启用二维馆藏记录员”"
-      : "";
-
-    const pixelMascotSetting = new Setting(container)
-      .setName("启用轻量像素形象洛琪希")
-      .setDesc(
-        "在番剧档案馆右下角使用内置 8 态轻量像素形象洛琪希（assets/roxy-chibi-sprites/），无需下载额外高清立绘包，需先开启前置「启用二维馆藏记录员」，且与上方「启用高清立绘版洛琪希」互斥切换。"
-      )
-      .addToggle((toggle) => {
-        toggle.setValue(isPixelModeOn);
-        toggle.setDisabled(disablePixelToggle);
-        if (toggle.toggleEl) {
-          toggle.toggleEl.classList.toggle("is-disabled", disablePixelToggle);
-          const inp = toggle.toggleEl.querySelector("input");
-          if (inp) inp.disabled = disablePixelToggle;
-          if (pixelToggleTooltip) {
-            toggle.toggleEl.title = pixelToggleTooltip;
-            toggle.toggleEl.setAttribute("aria-label", pixelToggleTooltip);
-          }
-        }
-        toggle.onChange(async (value) => {
-          if (!isMasterOn) {
-            return;
-          }
-          if (value) {
-            this.plugin.settings.roxyForceLightweight2D = true;
-            this.plugin.settings.enableRoxy2DMascot = false;
-            if (this.plugin._roxyCoordinator) {
-              this.plugin._roxyCoordinator.sessionHidden2D = false;
-            }
-          } else if (hdStatus.installed) {
-            this.plugin.settings.roxyForceLightweight2D = false;
-            this.plugin.settings.enableRoxy2DMascot = true;
-          } else {
-            this.plugin.settings.enableRoxy2DMascotMaster = false;
-            this.plugin.settings.roxyForceLightweight2D = false;
-          }
-          await this.saveAndRefreshDashboard();
-          this.display();
-        });
-      });
-    pixelMascotSetting.setDisabled(disablePixelToggle);
-    if (disablePixelToggle) {
-      pixelMascotSetting.settingEl.classList.add("is-roxy-sub-disabled");
-      if (pixelToggleTooltip) {
-        pixelMascotSetting.settingEl.title = pixelToggleTooltip;
-        if (pixelMascotSetting.controlEl) pixelMascotSetting.controlEl.title = pixelToggleTooltip;
-      }
-    }
-
+  addRoxyMascotSettings(container) {
+    this.addMascotSwitch(container);
     new Setting(container)
       .setName("馆藏记录员底部控制条仅在点击形象后展开")
       .setDesc(
@@ -4390,7 +4261,7 @@ module.exports = function createSettingsTabClass({
         );
         toggle.onChange(async (value) => {
           this.plugin.settings.roxyDockExpandOnClickOnly = value;
-          await this.saveAndRefreshDashboard();
+          await this.saveAndRefreshMascot();
         });
       });
 
@@ -4406,7 +4277,7 @@ module.exports = function createSettingsTabClass({
         toggle.setValue(this.plugin.settings.roxySmartGestureHints !== false);
         toggle.onChange(async (value) => {
           this.plugin.settings.roxySmartGestureHints = value;
-          await this.saveAndRefreshDashboard();
+          await this.saveAndRefreshMascot();
         });
       })
       .addButton((button) => {
@@ -4415,7 +4286,7 @@ module.exports = function createSettingsTabClass({
           .onClick(async () => {
             await resetRoxyGestureMemory(this.plugin);
             this.plugin.settings.roxySmartGestureHints = true;
-            await this.saveAndRefreshDashboard();
+            await this.saveAndRefreshMascot();
             new Notice("已重置洛琪希操作提示记忆。", 3000);
             this.display();
           });
@@ -4448,6 +4319,8 @@ module.exports = function createSettingsTabClass({
                 settings.customMascotDialogues = {};
               }
 
+              require("./mascot-pack").addPackPicker(contentEl, settings,
+                () => this.saveAndRefreshMascot(), () => modal.onOpen());
               new Setting(contentEl)
                 .setName("自定义看板娘角色名称")
                 .setDesc("留空默认显示「洛琪希」。填写后将自动替换界面头衔与默认台词中的「洛琪希」称呼。")
@@ -4457,7 +4330,7 @@ module.exports = function createSettingsTabClass({
                     .setValue(String(settings.customMascotName || ""))
                     .onChange(async (val) => {
                       settings.customMascotName = String(val || "").trim();
-                      await this.saveAndRefreshDashboard();
+                      await this.saveAndRefreshMascot();
                     });
                 });
 
@@ -4493,7 +4366,7 @@ module.exports = function createSettingsTabClass({
                         } else {
                           delete settings.customMascotPortraits[st.key];
                         }
-                        await this.saveAndRefreshDashboard();
+                        await this.saveAndRefreshMascot();
                       });
                     text.inputEl.style.width = isMobile ? "100%" : "240px";
                   })
@@ -4531,7 +4404,7 @@ module.exports = function createSettingsTabClass({
                         }
                         if (filePath) {
                           settings.customMascotPortraits[st.key] = filePath;
-                          await this.saveAndRefreshDashboard();
+                          await this.saveAndRefreshMascot();
                           modal.onOpen();
                         }
                       };
@@ -4554,7 +4427,7 @@ module.exports = function createSettingsTabClass({
               replaceArea.value = String(settings.customMascotDialogues._replaceRules || "");
               replaceArea.onchange = async () => {
                 settings.customMascotDialogues._replaceRules = String(replaceArea.value || "");
-                await this.saveAndRefreshDashboard();
+                await this.saveAndRefreshMascot();
               };
 
               stateDefs.forEach((st) => {
@@ -4581,7 +4454,7 @@ module.exports = function createSettingsTabClass({
                   } else {
                     delete settings.customMascotDialogues[st.key];
                   }
-                  await this.saveAndRefreshDashboard();
+                  await this.saveAndRefreshMascot();
                 };
               });
 
@@ -4597,7 +4470,7 @@ module.exports = function createSettingsTabClass({
                 settings.customMascotName = "";
                 settings.customMascotPortraits = {};
                 settings.customMascotDialogues = {};
-                await this.saveAndRefreshDashboard();
+                await this.saveAndRefreshMascot();
                 modal.onOpen();
               };
 
@@ -5068,9 +4941,6 @@ module.exports = function createSettingsTabClass({
       appearance: v07Adapters.getAppearance(this.plugin),
       onChange: async (next) => {
         await v07Adapters.saveAppearance(this.plugin, next);
-        if (typeof this.plugin.refreshOpenDashboardViews === "function") {
-          await this.plugin.refreshOpenDashboardViews();
-        }
       }
     });
     void appearanceSetting;
@@ -5626,9 +5496,9 @@ module.exports = function createSettingsTabClass({
       .refreshScoreDisplayFields();
   }
 
-  async saveAndRefreshDashboard() {
+  async saveAndRefreshMascot() {
+    require("./v07-adapters.js").applyDeskPreferences(this.plugin, {mascot:true});
     await this.plugin.saveSettings();
-    await this.plugin.refreshScoreDashboard(true);
   }
 
 
@@ -8170,6 +8040,13 @@ await this.saveAndSynchronizeNoteScores();
       text: "帮助与交流反馈"
     });
 
+    if (!isStandaloneDesktop()) new Setting(container)
+      .setName("支持作者").setDesc("在爱发电自愿赞助，支持微信或支付宝扫码。")
+      .addButton(b=>b.setButtonText("查看赞助方式").onClick(()=>{
+        const modal=new Modal(this.app);
+        modal.onOpen=()=>require("./author-support").renderSupport(modal.contentEl,openExternalUrlInSystemBrowser);
+        modal.open();
+      }));
     const GITHUB_REPO_URL = "https://github.com/Curelove/Roxymi";
     const GITHUB_NEW_ISSUE_URL = "https://github.com/Curelove/Roxymi/issues/new";
     const QQ_GROUP_ID = "912120107";

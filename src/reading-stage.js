@@ -138,26 +138,56 @@ function folio(){
  const gold=new T.MeshStandardMaterial({color:0xe4b962,roughness:.45,metalness:.34});
  const blue=new T.MeshStandardMaterial({color:0x34435e,roughness:.54});
  const vellum=new T.MeshStandardMaterial({color:0xfce6ba,roughness:.74});
- const panels=[],leaves=[];
+ const leather=art(384,528,(c,w,h)=>{
+  const grad=c.createLinearGradient(0,0,w,h);
+  grad.addColorStop(0,"#394f71");grad.addColorStop(1,"#15283e");
+  c.fillStyle=grad;c.fillRect(0,0,w,h);
+  c.strokeStyle="#d8b87c";
+  for(const d of [13,22,29]){c.lineWidth=d===22?4:1.4;c.strokeRect(d,d,w-d*2,h-d*2)}
+  for(const x of [30,w-30])for(const y of [30,h-30]){
+   c.save();c.translate(x,y);c.scale(x>50?-1:1,y>50?-1:1);
+   c.beginPath();c.moveTo(0,74);c.quadraticCurveTo(5,9,76,0);c.lineTo(21,22);c.closePath();c.stroke();c.restore()
+  }
+  c.translate(w/2,h/2);c.lineWidth=2;
+  for(const r of [51,85,91]){c.beginPath();c.arc(0,0,r,0,Math.PI*2);c.stroke()}
+  for(let i=0;i<8;i++){
+   c.rotate(Math.PI/4);c.beginPath();c.moveTo(0,17);c.lineTo(-14,42);c.lineTo(0,i%2?73:115);c.lineTo(14,42);c.closePath();c.stroke()
+  }
+ });
+ leather.anisotropy=4;
+ const backing=new T.MeshBasicMaterial({map:leather});
+ const panels=[],leaves=[],wings=[];
  const page=art(1024,640,(c,w,h)=>{});page.anisotropy=6;
  const gloss=new T.MeshBasicMaterial({map:page,side:T.DoubleSide});
  for(const sign of [-1,1]){
-  const wing=new T.Group();book.add(wing);wing.rotation.y=sign*-.19;
+  const wing=new T.Group();book.add(wing);wings.push(wing);wing.rotation.y=sign*-.19;
   for(const [mat,y,ww,hh,dd] of [[blue,-.019,.17,.232,.008],[gold,-.013,.166,.229,.006],[vellum,0,.157,.218,.023]]){
    const o=new T.Mesh(new T.BoxGeometry(ww,hh,dd),mat);o.position.set(sign*(ww/2+.001),0,y);wing.add(o)
   }
+  const cover=new T.Mesh(new T.PlaneGeometry(.169,.231),backing);
+  cover.rotation.y=Math.PI;cover.position.set(sign*.086,0,-.0234);wing.add(cover);
   const g=new T.PlaneGeometry(.157,.218,4,4);
   for(let i=0;i<g.attributes.uv.count;i++){const t=g.attributes.uv;t.setX(i,t.getX(i)*.5+(sign>0?.5:0))}
   const panel=new T.Mesh(g,gloss);panel.position.set(sign*.0795,0,.012);wing.add(panel);panels.push(panel)
  }
  for(let i=0;i<3;i++){
-  const g=new T.PlaneGeometry(.155,.213,13,1);g.translate(.0775,0,0);
-  for(let j=0;j<g.attributes.position.count;j++){const a=g.attributes.position;a.setZ(j,Math.sin(a.getX(j)*Math.PI/.155)*.008)}
-  const leaf=new T.Mesh(g,gloss);leaf.position.z=.014+i*.002;book.add(leaf);leaves.push(leaf)
+  // Keep the spine on the fixed panels only. Each side of a loose
+  // sheet samples its own page and the reverse side reads left to right.
+  const g=new T.PlaneGeometry(.155,.215,28,2);g.translate(.0775,0,0);
+  const f=new T.Group();book.add(f);
+  const front=new T.MeshBasicMaterial({map:page,transparent:true,depthWrite:false});
+  const verso=front.clone();verso.side=T.BackSide;
+  const back=g.clone();
+  for(let j=0;j<g.attributes.uv.count;j++){
+   const uv=g.attributes.uv,u=uv.getX(j);uv.setX(j,.524+.463*u);
+   back.attributes.uv.setX(j,.477-.463*u)
+  }
+  back.setAttribute('position',g.attributes.position);
+  f.add(new T.Mesh(g,front),new T.Mesh(back,verso));leaves.push(f)
  }
  const mark=new T.Mesh(new T.BoxGeometry(.016,.09,.004),new T.MeshBasicMaterial({color:0xb35236}));
  mark.position.set(.043,-.104,.002);book.add(mark);
- let remaining=0;
+ let remaining=0,previous=null;
  function update(a){
   const c=page.image.getContext("2d"),w=1024,h=640;
   c.fillStyle="#fff3d4";c.fillRect(0,0,w,h);
@@ -182,19 +212,55 @@ function folio(){
   c.lineWidth=7;c.strokeStyle="#d6c4a3";c.strokeRect(623,392,290,12);
   c.fillRect(623,392,a.total?Math.min(1,a.progress/a.total)*290:0,12);
   c.font="bold 34px SimSun";c.fillStyle="#55424a";c.fillText(a.score?"★ "+a.score+" / 10":"✧",768,527);
-  page.needsUpdate=true;remaining=1
+  page.needsUpdate=true;if(previous&&previous!==a.id)turn(1,1);previous=a.id
  }
- function step(dt,t,wide,pulse,quiet){
-  remaining=quiet?0:Math.max(0,remaining-dt*1.45);
-  const advance=1-remaining;
-  for(const [i,leaf] of leaves.entries()){
-   const u=ease((advance-i*.09)/.81);leaf.visible=u>.008&&u<.994;leaf.rotation.y=-.206-u*(Math.PI-.412)
+ let sign=1,count=1,age=1,rate=1;
+ function turn(d=1,n=1){
+  if(remaining>0)return;
+  remaining=1;age=0;count=n;sign=d;rate=n>1?1.04:1.39
+ }
+ const inks=new Set();book.traverse(o=>{if(o.isMesh)inks.add(o.material)});
+ let fade=-1,folding=0;
+ function step(dt,t,wide,pulse,quiet,weight,idle){
+  // The entire assembly follows the same eased route even when the
+  // character is facing away. Fade only for actual mode changes.
+  const alpha=quiet?weight:mix(Math.max(0,fade),weight,1-Math.exp(-dt*8.6));
+  fade=alpha;pivot.visible=fade>.002;
+  if(!pivot.visible)return;
+  for(const ink of inks){
+   if(!ink.transparent){ink.transparent=true;ink.needsUpdate=true}
+   ink.opacity=fade
   }
-  book.rotation.set(-.58+.15*pulse+.08*Math.cos(t),-.23+.16*pulse,-.105-.043*Math.sin(t*1.5));
-  book.position.y=.014*Math.sin(t*1.8)+pulse*.117;
-  book.scale.setScalar(.92+wide*.24+pulse*.095)
+  if(quiet)remaining=0;
+  if(remaining>0){age+=dt*rate;remaining=Math.max(0,1-age)}
+  const fold=idle.fold;
+  folding=mix(folding,fold,quiet?1:1-Math.exp(-dt*8));
+  wings[0].rotation.y=.19+folding*1.32;
+  wings[1].rotation.y=-.19-folding*1.32;
+  for(let i=0;i<leaves.length;i++){
+   const leaf=leaves[i],v=clamp((age-i*.146)/(1-(count-1)*.146));
+   const u=sign<0?1-ease(v):ease(v);
+   const opacity=remaining&&i<count?fade*ease(v/.11)*ease((1-v)/.11)*(1-folding):0;
+   leaf.visible=opacity>.002;
+   if(!leaf.visible)continue;
+   const bend=Math.sin(Math.PI*u),a=leaf.children[0].geometry.attributes.position;
+   for(let j=0;j<a.count;j++){
+    const x=a.getX(j)/.155;
+    a.setZ(j,bend*Math.sin(Math.PI*x)*.019*(1+.24*a.getY(j)/.109))
+   }
+   a.needsUpdate=true;
+   leaf.rotation.y=-.211-u*(Math.PI-.422);leaf.position.z=.0148+.0004*i;
+   for(const obj of leaf.children){
+    obj.material.opacity=opacity;obj.material.color.setScalar(1-.12*bend);
+    obj.renderOrder=5+(sign>0?count-i:i)
+   }
+  }
+  book.rotation.set(-.48+.09*pulse+.064*Math.cos(t)+idle.turn*.71,-.23+.16*pulse-idle.turn*2.41,-.087-.043*Math.sin(t*1.5)+idle.turn*.132,"YXZ");
+  book.position.y=(.012*Math.sin(t*1.8)+pulse*.032)*(1-idle.read);
+  book.scale.setScalar(.92+wide*.24+pulse*.035)
  }
- return {pivot,update,step}
+ return {pivot,update,step,turn,get visibility(){return fade}}
+
 }
 
 function createStage(host,plugin,night,reduced,onFail,light=false){
@@ -226,6 +292,10 @@ function createStage(host,plugin,night,reduced,onFail,light=false){
  let deskGoal=0,desk=0,sweep=0,dir=0,hoverY=0,moveY=0,viewStart=0,deskStart=0,flight=0;
  const reader=createReader(art,dispose,()=>dirty=true,reduced);
  let dynamics=null,orbit=0,theta=0,pitch=0,vertical=0,rear=0,retreat=0,push=0,arc=0;
+ const reveal=require("./reading-reveal.js").createReveal(host);
+ const idleTime=require("./reading-leisure.js").createLeisure();
+ const focusEvent=()=>idleTime.wake();
+ for(const evt of ["pointermove","pointerdown","wheel","keydown","focusin"])host.addEventListener(evt,focusEvent,{passive:true,signal:abort.signal});
  const archive=folio();scene.add(archive.pivot);let focus=null;
  const glow=art(256,256,(c,w,h)=>{
   const g=c.createRadialGradient(128,128,0,128,128,128);g.addColorStop(0,"#ffffffff");g.addColorStop(.2,"#fffafdb5");g.addColorStop(.49,"#fcffff40");g.addColorStop(1,"#ffffff00");c.fillStyle=g;c.fillRect(0,0,w,h)
@@ -277,8 +347,10 @@ function createStage(host,plugin,night,reduced,onFail,light=false){
   arc=mix(arc,.092*response*(mood===3?1:mood===2?-1:0),k);
   watch=mix(watch,watchGoal,k);
   const phase=acting.incantation;
-  const power=!phase&&!playing&&acting.kind!==1?acting.phase:0;
+  const power=!phase&&!playing&&acting.kind!==1&&acting.kind!==3?acting.phase:0;
   const surge=ease(power/.31)*ease((1-power)/.31);
+  const bookSpace=!!focus&&!playing&&w/h>1.2&&w>880;
+  const idle=idleTime.step(dt,!!character&&!reduced&&bookSpace&&desk<.01&&deskGoal===0&&!reader.active&&!phase&&!acting.phase&&Math.cos(angle)>.96&&!host.querySelector(".orr-pick:not([hidden]),.orr-shelf:not([hidden])"),night,archive.turn);
   const chant=ease(phase/.32)*ease((1-phase)/.38);
   if(light){
    const a=display.frame(dt,desk,aspect,rear,theta,vertical,watch);
@@ -307,8 +379,8 @@ function createStage(host,plugin,night,reduced,onFail,light=false){
    if(action){action.time=pulse;mixer.update(0)}
    character.rotation.y=mix(angle-.115+pan*.032,-.082+pan*.04,desk);
    acting.setPower?.(surge);
-   acting.tick(dt,desk,dir,pan,playing,onTable?table.sight:null);
-   waterRig?.pose(phase,power);
+   acting.tick(dt,desk,dir,pan,playing,onTable?table.sight:null,idle,reader.active);
+   waterRig?.pose(phase,power,idle,acting.kind===3?acting.phase:0);
    character.position.y=reduced?0:0;
    if(robe)robe.scale.y=1+.0029*Math.sin(elapsed*1.68);
    character.updateMatrixWorld(true);
@@ -334,9 +406,10 @@ function createStage(host,plugin,night,reduced,onFail,light=false){
   water.frame(waterRig,tip,crystal,phase,power);
   display?.guide(tip?water.center:null,cam,phase);
   const motif=acting.kind,beat=acting.phase;
-  glyphs.visible=!!character&&!power&&pulse>.03&&desk<.5;lit.opacity=pulse*.96;
+  reveal.frame(dt,beat,motif,crystal,cam,flare,w,h);
+  glyphs.visible=motif!==3&&!!character&&!power&&pulse>.03&&desk<.5;lit.opacity=pulse*.96;
   lit.color.setHex(motif===0?0xffeda8:motif===1?0x69e2ff:0xffbe62);
-  rays.visible=!!character&&!power&&motif!==0&&pulse>.01&&desk<.5;
+  rays.visible=motif!==3&&!!character&&!power&&motif!==0&&pulse>.01&&desk<.5;
   if(rays.visible){
    // A shower of sparks fans out from the actual tip. The short return
    // and the longer selecting sweep use different trajectories.
@@ -356,14 +429,15 @@ function createStage(host,plugin,night,reduced,onFail,light=false){
    glyphs.scale.setScalar(.07+pulse*(motif===0?.368:motif===1?.192:.311));glyphs.rotation.z=clock*(motif===1?-1.99:1.4)
   }
   cloud.rotation.y=elapsed*.022;cloud.position.y=.044*Math.sin(elapsed*.6);
-  archive.pivot.visible=surge<.08&&desk<.08&&!!focus&&Math.cos(angle)>.68&&!host.classList.contains("orr-playing")&&w/h>1.2&&w>880;
-  if(archive.pivot.visible){
-   const z=.43;
-   const bx=Math.min(.353,(.98-viewX)*span*(w/h)*(1-z/cam.position.z)-.184);
-   archive.pivot.position.set(mix(Math.max(.136,bx),Math.min(.59,span*(w/h)*.16),wide),mix(1.308,1.032,wide),z);
-   archive.pivot.scale.setScalar(mix(.735,1,wide));
-   archive.step(dt,elapsed,wide,pulse,reduced)
-  }
+  // Keep a little air between the pages, the sleeve and the swinging staff.
+  const avoid=ease((.962-Math.cos(angle))/.61);
+  const pageZ=.43+.125*avoid+.055*surge;
+  const bx=Math.min(.353,(.98-viewX)*span*(w/h)*(1-pageZ/cam.position.z)-.184);
+  const ax=mix(Math.max(.136,bx),Math.min(.59,span*(w/h)*.16),wide);
+  const ay=mix(1.308,1.032,wide)+avoid*(.039+.078*wide)-.041*surge;
+  archive.pivot.position.set(mix(ax-.029*avoid,.215,idle.read),mix(ay,1.287,idle.read),mix(pageZ,.355,idle.read));
+  archive.pivot.scale.setScalar(mix(mix(.735,1,wide)*(1-.18*avoid-.15*surge),.715,idle.read));
+  archive.step(dt,elapsed,wide,pulse,reduced,bookSpace?(1-ease(desk/.36))*(1-idle.sleep*.72):0,idle);
   if(light)lens.draw(scene,cam,display,desk,watch,night,chant);
   else gl.render(scene,cam);
   reader.render(gl,dt,w,h);dirty=false
@@ -449,7 +523,7 @@ function createStage(host,plugin,night,reduced,onFail,light=false){
  });
  function close(){
   if(closed)return;closed=true;abort.abort();size.disconnect();cancelAnimationFrame(refLoop);
-  acting.dispose?.();reader.close();lens?.close();freeHair?.();dynamics?.dispose();table.close();mixer?.stopAllAction();if(mixer)mixer.uncacheRoot(character);
+  reveal.dispose();acting.dispose?.();reader.close();lens?.close();freeHair?.();dynamics?.dispose();table.close();mixer?.stopAllAction();if(mixer)mixer.uncacheRoot(character);
   mask?.source?.data?.close?.();mask?.dispose();dispose(scene);gl.dispose();gl.forceContextLoss();canvas.remove()
  }
  return {ready,close,mode,reader,get hasActor(){return !!character},
@@ -458,7 +532,7 @@ function createStage(host,plugin,night,reduced,onFail,light=false){
   invoke(){acting.invoke();dirty=true},
   react(hit){acting.respond(hit);dirty=true},resetReaction(){acting.reset();dirty=true},
   hitsBook(x,y){
-   if(!archive.pivot.visible)return false;
+   if(archive.visibility<.35)return false;
    const box=canvas.getBoundingClientRect(),ray=new T.Raycaster();
    ray.setFromCamera(new T.Vector2((x-box.left)/box.width*2-1,1-(y-box.top)/box.height*2),cam);
    return ray.intersectObject(archive.pivot,true).some(m=>m.object.visible)
@@ -475,7 +549,16 @@ function createStage(host,plugin,night,reduced,onFail,light=false){
   spacing(){return display?.spacing(w)||w*.21},
   lift(u,direct){table.drag(u,direct);dir=u;acting.notice();dirty=true},
   drop(){table.release();dirty=true},
-  inspect(){acting.notice(true);dirty=true;return table.inspect()},
+  inspect(){acting.notice(true);dirty=true;return table.inspect?.()},
+  acknowledge(){acting.notice(true);dirty=true},
+  get choosing(){return reveal.active},
+  cancelPick(){reveal.cancel()},
+  pick(item,apply,done){
+   if(reduced||!character||!crystal){apply();done();return}
+   if(reveal.start(item,apply,done)){
+    acting.request(3);acting.notice(true);look=-.86;dirty=true
+   }
+  },
   glance(value){look=value;acting.notice();dirty=true},cast(type=2){acting.request(type);acting.notice(true);dirty=true},
   point(x,y=0){hover=x;hoverY=y;dirty=true},rotate(v){spin=v;dirty=true},get spin(){return spin}}
 }

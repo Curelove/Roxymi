@@ -61,7 +61,7 @@ async function getShelf(plugin) {
       [tags.slice(0, 4).join(" · "), studio, item.director && (item.director + " 监督")].filter(Boolean).join("　");
     const record = {
       id: text(item.file?.path || item.filePath || item.subjectId || title),
-      title, original, cover: resolveCover(plugin, item), progress, total, status,
+      title, original, titleAliases: item.titleAliases, cover: resolveCover(plugin, item), progress, total, status,
       year: text(item.year), studio, tags, summary, sample,
       updated: getLastUserActivityInfo(plugin, item, events).ts,
       director:text(item.director),airDate:text(item.airDate),season:text(item.season),animeType:text(item.animeType),mediaFormat:text(item.mediaFormat),

@@ -649,7 +649,7 @@ function registerIpcHandlers() {
       installing=true;
       windowBehavior?.beginQuit();
       setTimeout(()=>mainWindow?.close(),200)
-    });
+    },CLI_OPTS);
   }));
 
   ipcMain.handle("bm:dialog-pick-folder", async (_ev, opts = {}) => {

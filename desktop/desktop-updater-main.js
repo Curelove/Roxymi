@@ -506,88 +506,49 @@ async function prepareUpdate({netMod,release,installEnv,cacheDir,onProgress=()=>
  return {release,mode,dlPath,expected,installEnv}
 }
 
-async function applyPrepared(prepared,requestAppQuit){
+async function applyPrepared(prepared,requestAppQuit,restart={}){
  if(!prepared)throw Error("请先下载并校验更新包。");
  const {release,mode,dlPath,expected,installEnv}=prepared;
  if(!verifyFileSha256Sync(dlPath,expected))throw Error("下载文件已变更，请重新检查更新。");
  const workDir=fs.mkdtempSync(path.join(os.tmpdir(),"roxymi-switch-"));
- const waitForExit=[
-  "$ErrorActionPreference = 'Stop'",
-  "$pidToWait = "+process.pid,
-  "Wait-Process -Id $pidToWait -Timeout 60 -ErrorAction SilentlyContinue",
-  "if(Get-Process -Id $pidToWait -ErrorAction SilentlyContinue){exit 1}",
-  "Start-Sleep -Milliseconds 450"
- ];
- if(mode==="installer"){
-  const lines=waitForExit.concat([
-   "$setup = '"+dlPath.replace(/'/g,"''")+"'",
-   "$target = '"+installEnv.installDir.replace(/'/g,"''")+"'",
-   "if ((Get-FileHash -LiteralPath $setup).Hash -ne '"+expected+"'){exit 2}",
-   "$job=Start-Process -FilePath $setup -ArgumentList @('/S','/currentuser',('/D='+$target)) -WindowStyle Hidden -PassThru -Wait",
-   "if($job.ExitCode -eq 0){Start-Process -FilePath (Join-Path $target 'Bangumi-Manager.exe')}"
-  ]);
-  await launchSwap(lines);
+ const helper=path.join(workDir,"Roxymi.Update.exe");
+ const original=path.join(__dirname,"Roxymi.Update.exe");
+ const extracted=path.join(workDir,"extracted");
+ let handedOff=false;
+ try{
+  if(!fs.existsSync(original))throw Error("当前安装缺少更新程序，请从 GitHub 获取完整安装包。");
+  fs.copyFileSync(original,helper,fs.constants.COPYFILE_EXCL);
+  if(mode==="portable-zip"){
+   safeExtractZipBufferSync(fs.readFileSync(dlPath),extracted);
+   const root=path.join(extracted,"Bangumi-Manager-win-x64");
+   const pkg=JSON.parse(fs.readFileSync(path.join(root,"resources","app","package.json"),"utf8"));
+   if(pkg.name!=="bangumi-manager-desktop"||pkg.version!==release.version||!fs.existsSync(path.join(root,"Bangumi-Manager.exe")))
+    throw Error("更新包版本与应用不匹配。");
+  }
+  const args=[String(process.pid),mode,dlPath,expected,release.version,String(restart.userDataDir||""),String(restart.vaultPath||"")];
+  await new Promise((resolve,reject)=>{
+   const child=spawn(helper,args,{detached:true,windowsHide:true,stdio:"ignore",cwd:workDir});
+   const end=Date.now()+25000;
+   const failed=()=>{clearInterval(check);reject(Error("更新程序未能就绪，当前窗口将保持打开。请重试或从 GitHub 下载安装包。"))};
+   const check=setInterval(()=>{
+    if(Date.now()>end)return failed();
+    if(!fs.existsSync(path.join(workDir,"ready")))return;
+    clearInterval(check);
+    try{fs.writeFileSync(path.join(workDir,"proceed"),"",{flag:"wx"})}catch(_){return failed()}
+    child.removeListener("exit",failed);
+    child.unref();
+    resolve()
+   },80);
+   child.once("error",failed);
+   child.once("exit",failed);
+  });
+  handedOff=true;
   requestAppQuit();
   return {ok:true,mode,version:release.version}
+ }finally{
+  if(!handedOff&&path.dirname(workDir)===path.resolve(os.tmpdir())&&path.basename(workDir).startsWith("roxymi-switch-"))
+   fs.rmSync(extracted,{recursive:true,force:true});
  }
-  // Portable ZIP mode: zero-traversal safe extraction + post-exit atomic swapper with rollback
-
-  const stageDir = path.join(workDir, "extracted");
-  const zipBuf = fs.readFileSync(dlPath);
-  safeExtractZipBufferSync(zipBuf, stageDir);
-
-  let payloadRoot = stageDir;
-  const subEntries = fs.readdirSync(stageDir, { withFileTypes: true }).filter((e) => e.isDirectory());
-  if (subEntries.length === 1 && fs.existsSync(path.join(stageDir, subEntries[0].name, "Bangumi-Manager.exe"))) {
-    payloadRoot = path.join(stageDir, subEntries[0].name);
-  }
-  const stagedPkgJsonPath = path.join(payloadRoot, "resources", "app", "package.json");
-  if (!fs.existsSync(path.join(payloadRoot, "Bangumi-Manager.exe")) || !fs.existsSync(stagedPkgJsonPath)) {
-    fs.rmSync(workDir, { recursive: true, force: true });
-    throw new Error("解压后的更新包缺少主程序或应用清单，已中止更新。");
-  }
-  const stagedPkg = JSON.parse(fs.readFileSync(stagedPkgJsonPath, "utf8").replace(/^\uFEFF/, ""));
-  if (stagedPkg.name !== "bangumi-manager-desktop" || stagedPkg.version !== release.version) {
-    fs.rmSync(workDir, { recursive: true, force: true });
-    throw new Error("更新包清单标识不匹配，已中止更新。");
-  }
-
-  const installDir = installEnv.installDir;
-  const backupRoot = path.join(installDir, ".update-backup");
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const backupDir = path.join(backupRoot, stamp);
-  const psLines=waitForExit.concat([
-    "$src = '"+payloadRoot.replace(/'/g,"''")+"'",
-    "$dst = '"+installDir.replace(/'/g,"''")+"'",
-    "$bak = '"+backupDir.replace(/'/g,"''")+"'",
-    "$paths = @()",
-    "try {",
-    "  foreach($item in (Get-ChildItem -LiteralPath $src -Recurse -File)){",
-    "    $name=$item.FullName.Substring($src.Length+1)",
-    "    $to=Join-Path $dst $name",
-    "    $save=Join-Path $bak $name",
-    "    if(Test-Path -LiteralPath $to){[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($save))|Out-Null;[IO.File]::Copy($to,$save)}",
-    "    $paths+=$name",
-    "    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))|Out-Null",
-    "    [IO.File]::Copy($item.FullName,$to,$true)",
-    "  }",
-    "} catch {",
-    "  foreach($name in $paths){$save=Join-Path $bak $name; $to=Join-Path $dst $name; if(Test-Path -LiteralPath $save){[IO.File]::Copy($save,$to,$true)}else{[IO.File]::Delete($to)}}",
-    "} finally {",
-    "  Start-Process -FilePath (Join-Path $dst 'Bangumi-Manager.exe')",
-    "}"
-  ]);
-  await launchSwap(psLines);
-  requestAppQuit();
-  return {ok:true,mode,version:release.version}
-}
-function launchSwap(lines){
- return new Promise((resolve,reject)=>{
-  const child=spawn(path.join(process.env.SystemRoot,"System32","WindowsPowerShell","v1.0","powershell.exe"),
-   ["-NoProfile","-NonInteractive","-WindowStyle","Hidden","-Command",lines.join("\r\n")],
-   {detached:true,stdio:"ignore",windowsHide:true,cwd:os.tmpdir()});
-  child.once("error",reject);child.once("spawn",()=>{child.unref();resolve()})
- })
 }
 
 module.exports = {

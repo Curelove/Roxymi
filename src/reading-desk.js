@@ -1,5 +1,6 @@
 "use strict";
 const {getShelf}=require("./reading-desk-source.js");
+const {matchesTitle}=require("./animation-title-search.js");
 const {createStage}=require("./reading-stage.js");
 const {mountQuiz}=require("./reading-quiz.js");
 const {topTitles}=require("./reading-score.js");
@@ -111,17 +112,25 @@ function createReadingRoom(plugin,onClose){
  function readerStep(d){if(reading)stage?.reader.turn(d)}
  function leaveBook(){
   if(!reading)return;
+  if(!reduced&&!tableMode){
+   root.classList.add("orr-returning");
+   setTimeout(()=>root.classList.remove("orr-returning"),525)
+  }
   reading=false;stage?.reader.hide();root.classList.remove("orr-reading");alt.textContent="";drag=null;detail.focus({preventScroll:true})
  }
  function readBook(a){
   if(root.dataset.scene==="failed"){open("source");return}
   if(root.dataset.scene!=="ready"){notify("三维书页尚未就绪，请稍后再试。");return}
-  reading=true;drag=null;toggle(false);root.classList.add("orr-reading");vname.textContent=a.title;
+  const from=!tableMode&&!book.hidden?book.getBoundingClientRect():null,rect=root.getBoundingClientRect();
+  const image=book.querySelector("img");
+  const origin=from&&from.width?{x:(from.left+from.width*.5-rect.left)/rect.width,y:(from.top+from.height*.5-rect.top)/rect.height,height:from.height/rect.height,width:from.width/rect.width,img:image?.naturalWidth?image:null}:null;
+  stage.glance(-.93);stage.acknowledge();
+  root.classList.remove("orr-returning");reading=true;drag=null;toggle(false);root.classList.add("orr-reading");vname.textContent=a.title;
   stage.reader.read(a,({index,total,single,description})=>{
    vprev.disabled=index===0;vnext.disabled=index+(single?1:2)>=total;
    vcount.textContent=(index+1)+(single||index+1>=total?"":" – "+(index+2))+" / "+total;
    alt.textContent=description
-  });vbar.querySelector("button").focus({preventScroll:true})
+  },origin);vbar.querySelector("button").focus({preventScroll:true})
  }
  const pager=el(root,"div","orr-pager");
  btn(pager,"tablePrev","上一部","prev",()=>step(-1),true);
@@ -219,7 +228,7 @@ function createReadingRoom(plugin,onClose){
    info.textContent=[progress,a.total?"共 "+a.total+" 集":"",a.studio||a.tags?.slice(0,2).join(" / ")].filter(Boolean).join("　·　");info.title=info.textContent;
    play.querySelector("span").textContent=(a.progress?"续看":"看")+"第 "+(a.progress+1)+" 集";play.setAttribute("aria-label",play.textContent);
    detail.classList.toggle("orr-primary",!a.play);
-   if(!reduced&&!tableMode)book.animate([{opacity:.53,transform:"perspective(900px) rotateY(34deg) translateX(16px)"},{opacity:1,transform:"perspective(1000px) rotateY(12deg) rotateZ(-3deg)"}],{duration:295,easing:"ease-out"})
+   if(!reduced&&!tableMode&&!stage?.choosing)book.animate([{opacity:.53,transform:"perspective(900px) rotateY(34deg) translateX(16px)"},{opacity:1,transform:"perspective(1000px) rotateY(12deg) rotateZ(-3deg)"}],{duration:295,easing:"ease-out"})
   }else{
    title.textContent=!loaded?"正在翻阅馆藏…":all.length?"没有匹配的番剧":"馆藏还是空的";
    info.textContent=all.length?"试试原名、年份或较短的关键词。":loaded?"在二维档案馆添加作品后再来。":""
@@ -228,7 +237,7 @@ function createReadingRoom(plugin,onClose){
  }
  function refresh(id){
   const q=norm(input.value);
-  items=(order?topTitles(all,order):all).filter(a=>(filter==="全部"||a.status===filter)&&(!q||a.match.includes(q)));
+  items=(order?topTitles(all,order):all).filter(a=>(filter==="全部"||a.status===filter)&&(!q||a.match.includes(q)||matchesTitle(a,input.value)));
   pos=Math.max(0,items.findIndex(a=>a.id===id));paint()
  }
  function step(d){
@@ -256,7 +265,17 @@ function createReadingRoom(plugin,onClose){
   }
   if(!arr.length){notify("没有其他可选作品了。");return}
   let fresh=arr.filter(a=>!choiceBag.has(a.id));if(!fresh.length){choiceBag.clear();fresh=arr}
-  const a=fresh[Math.floor(Math.random()*fresh.length)];choiceBag.add(a.id);order="";input.value="";filter="全部";toggle(false);refresh(a.id);stage?.cast(kind==="finish"?1:2);stage?.glance(-.8);notify((stage?.hasActor?"洛琪希　":"")+why)
+  const a=fresh[Math.floor(Math.random()*fresh.length)];
+  toggle(false);
+  function reveal(){
+   if(closed||reading||!quiz.hidden||items[pos]!==current)return;
+   choiceBag.add(a.id);order="";input.value="";filter="全部";refresh(a.id);
+   stage?.glance(-.8);notify((stage?.hasActor?"洛琪希　":"")+why)
+  }
+  if(!stage||!stage.hasActor||reduced||tableMode){reveal();return}
+  if(stage.choosing)return;
+  draw.disabled=true;
+  stage.pick(a,reveal,()=>{draw.disabled=!all.length})
  }
  function showPicks(){
   if(!all.length)return;
@@ -359,6 +378,7 @@ function createReadingRoom(plugin,onClose){
   }else if(length<6){if(stage?.hitsBook(e.clientX,e.clientY)){toggle(true)}else{showPicks();stage?.glance(.3)}}
   drag=null
  });
+ for(const event of ["keydown","pointerdown","wheel","input"])root.addEventListener(event,()=>stage?.cancelPick(),{capture:true,signal,passive:true});
  root.onpointercancel=()=>{drag=null;stage?.drop()};
  root.addEventListener("wheel",e=>{
   if((!reading&&!tableMode)||e.target.tagName!=="CANVAS"||!shelf.hidden||e.ctrlKey)return;

@@ -110,7 +110,7 @@ vec3 eyelid(sampler2D src,vec3 eye,float x,float y,float top,float blink){
  float u2=u*u;
  // A short blink first lowers the upper lid. The lower edge only
  // rises late, leaving the canthus attached through the first half.
- float closeY=250.-8.2*u2+3.*u;
+ float closeY=249.7-6.6*u2+3.9*u;
  float lid=mix(top,closeY,blink);
  float low=mix(286.-47.*u2,closeY-1.,blink*blink);
  float outer=smoothstep(111.,125.,x)*(1.-smoothstep(267.,280.,x));
@@ -152,14 +152,14 @@ vec3 eyelid(sampler2D src,vec3 eye,float x,float y,float top,float blink){
  float taper=smoothstep(2.,10.,column)*(1.-smoothstep(54.,69.,column));
  // Keep the small tufts in the sampled silhouette. A weighted average
  // alone turns a stepped lower edge into one uninterrupted dark band.
- float halfWidth=.52*thickness*taper;
- float delta=y-lid-1.51*centre;
+ float halfWidth=mix(.53,.81,smoothstep(.5,1.,blink))*thickness*taper;
+ float delta=y-lid-1.34*centre+blink*(1.6*smoothstep(36.,69.,column)-.7);
  float aa=max(.3,.65*fwidth(delta));
  float ink=smoothstep(-aa,aa,delta+halfWidth)-smoothstep(-aa,aa,delta-halfWidth);
  // Fan out the ledges in the 04 profile. Each tapers to a hairline
  // rather than forming a blunt step when seen at close range.
  vec3 ray=vec3(column)-vec3(11.5,21.,37.)+vec3(.92,.81,.63)*max(0.,delta-1.);
- vec3 tip=vec3(3.82,3.62,2.61)*clamp((vec3(8.,10.4,9.1)-delta)/7.,0.,1.);
+ vec3 tip=vec3(3.95,4.1,2.1)*clamp((vec3(10.6,12.8,10.4)-delta)/7.,0.,1.);
  vec3 feather=max(vec3(.45),.58*fwidth(ray));
  vec3 tuft=smoothstep(-feather,feather,ray+tip)-smoothstep(-feather,feather,ray-tip);
  ink=max(ink,max(max(tuft.x,tuft.y),tuft.z)*smoothstep(-1.,1.5,delta));
@@ -171,11 +171,11 @@ vec3 eyelid(sampler2D src,vec3 eye,float x,float y,float top,float blink){
  // into local skin instead of reaching all the way to the outer corner.
  float fold=255.*referenceDensity(vec2(column+1.,29.))/16.-18.;
  float crease=referenceDensity(vec2(column+1.,30.));
- float gap=y-lid-1.42*fold;
+ float gap=y-lid-1.63*fold+6.4*blink;
  float falloff=smoothstep(30.,45.,column)*(1.-smoothstep(57.,70.,column));
  gap-=3.35*smoothstep(57.,67.,column);
  float edge=max(.4,.68*fwidth(gap));
- float width=min(1.56,crease*3.42)*falloff;
+ float width=min(1.66,crease*3.49)*falloff;
  float accent=smoothstep(-edge,edge,gap+width)-smoothstep(-edge,edge,gap-width);
  eye*=1.-vec3(.56,.72,.78)*accent*smoothstep(.007,.24,crease);
  eye=mix(eye,vec3(1.,.904,.743),exp(-pow(abs((gap+3.7)/2.45),2.))*falloff*.47);
@@ -183,16 +183,33 @@ vec3 eyelid(sampler2D src,vec3 eye,float x,float y,float top,float blink){
  // crossfading a second time would turn the lashes pale for a few frames.
  return mix(painted,mix(eye,dark,ink*outer),strength);
 }
-vec3 chantLips(vec3 paint,vec2 p,float vowel,float roundness){
+vec3 chantLips(sampler2D src,vec3 paint,vec2 p,float vowel,float roundness){
  vec2 offset=p-vec2(320.,391.);
- vec2 units=vec2(mix(2.27,1.69,roundness),.42+vowel*1.84);
+ // The original smile is baked into this face. Contract its width before
+ // making the new aperture visible, using clean neighbouring skin from
+ // this exact UV column instead of fading a second mouth over the print.
+ float gather=smoothstep(.001,.126,vowel);
+ float form=smoothstep(.058,.168,vowel);
+ vec2 uv=vec2(p.x,391.);
+ vec3 upper=texture2D(src,(uv-vec2(0.,10.))/640.).rgb;
+ vec3 lower=texture2D(src,(uv+vec2(0.,10.))/640.).rgb;
+ vec3 skin=mix(upper,lower,clamp(.5+.05*offset.y,0.,1.));
+ float feather=max(.95,.34*fwidth(p.x));
+ float span=mix(1.,.286,gather);
+ float halfSpan=45.*span;
+ float edge=1.-smoothstep(halfSpan-5.*span-feather,halfSpan+feather,abs(offset.x));
+ float height=1.-smoothstep(4.,9.,abs(offset.y));
+ vec2 origin=vec2(320.+clamp(offset.x/span,-46.,46.),p.y);
+ vec3 seal=mix(skin,texture2D(src,origin/640.).rgb,edge*height);
+ vec2 units=vec2(mix(2.29,1.71,roundness),.28+vowel*2.05);
  vec2 pos=clamp(offset/units+vec2(16.,7.),vec2(0.),vec2(31.,17.));
  float dark=referenceDensity(pos+vec2(1.,37.));
  float white=referenceDensity(pos+vec2(39.,37.));
- vec3 lip=mix(vec3(.992,.791,.628),vec3(.997,.957,.916),white);
+ vec3 lip=mix(skin,vec3(.997,.957,.916),white);
  lip=mix(lip,vec3(.103,.046,.037),smoothstep(.083,.759,dark));
- float mask=(1.-smoothstep(37.,53.,abs(offset.x)))*(1.-smoothstep(10.,15.5,abs(offset.y)));
- return mix(paint,lip,mask*smoothstep(.005,.205,vowel));
+ float mask=(1.-smoothstep(41.,54.,abs(offset.x)))*(1.-smoothstep(11.,15.5,abs(offset.y)));
+ return mix(paint,mix(seal,lip,form),mask*smoothstep(.001,.032,vowel));
 }
+
 `;
 module.exports={createExpression,autoBlush,shader};

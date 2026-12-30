@@ -670,7 +670,7 @@ function computeDeskMetrics(items) {
  */
 function matchesInstantSearch(item, rawQuery) {
   const q = String(rawQuery || "").trim().toLowerCase();
-  if (!q) return true;
+  if (!q || require("./animation-title-search.js").matchesTitle(item, q)) return true;
 
   const reviewCorpus = Array.isArray(item.reviews)
     ? item.reviews.map((r) => `${r.scope || ""} ${r.timestamp || ""} ${r.type || ""} ${r.text || ""}`).join(" ")
@@ -680,6 +680,7 @@ function matchesInstantSearch(item, rawQuery) {
   const haystack = [
     item.name || "",
     item.japaneseName || "",
+    item.titleAliases || "",
     item.subjectId ? `bgm${item.subjectId} #${item.subjectId} ${item.subjectId}` : "自定义 自建 custom",
     item.mediaFormat || "",
     item.tags || "",
@@ -6446,20 +6447,7 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
             }
           },
           onChange: async (next) => {
-            syncAppearanceBtnLabel(next);
-            v07Themes.applyTheme(container, next);
             await v07Adapters.saveAppearance(plugin, next);
-            if (container._deskRuntime && typeof container._deskRuntime.refreshV07Stage === "function") {
-              container._deskRuntime.refreshV07Stage();
-            }
-            if (state.workspaceMode === "game" && container._deskRuntime && container._deskRuntime.gameMount) {
-              multiHallArchiveService.renderGameLibraryWorkspace(
-                plugin,
-                container._deskRuntime.gameMount,
-                state.items || [],
-                { wandCallbacks: getWandCallbacks() }
-              );
-            }
           }
         });
       },
@@ -8343,6 +8331,17 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
       },
       service: multiSiteRatingService
     });
+  };
+  runtimeHelpers.applyPreferences = (owner, patch) => {
+    if (plugin !== owner || container._deskRuntime !== runtimeHelpers) return;
+    if (patch.mascot) {
+      roxyMascotService.mountRoxy2DMascot(plugin, container, state, runtimeHelpers);
+    }
+    if (patch.appearance) {
+      syncAppearanceBtnLabel(patch.appearance);
+      v07Themes.applyTheme(container, patch.appearance);
+      v07StageMount._bm7StageController?.updateAppearance?.(patch.appearance);
+    }
   };
   runtimeHelpers.renderRatingsPane = renderRatingsPane;
   runtimeHelpers.refreshV07Stage = refreshV07Stage;

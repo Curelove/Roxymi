@@ -18,7 +18,10 @@ function makeBraid(root,side,skin){
  // The end effector is the centre of the bow, not the extrapolated local +Y.
  const end=V().set(.409*sign,.978,-.034).applyMatrix4(skin.boneInverses[lastIndex]);
  const upper=find(root,"upper_arm."+side),fore=find(root,"lower_arm."+side),hand=find(root,"hand."+side);
- const nominal=[[.114,-.168,-.063],[.112,-.139,.037],[.084,-.157,.064]];
+ // In the reference pose the upper segment clears the shoulder, then the
+ // weight of the braid takes over. The bind pose fans out for skinning and
+ // is not a suitable gravity target.
+ const nominal=[[.101,-.177,-.078],[.036+sign*.014,-.176,-.016],[-.021+sign*.008,-.156,-.045+sign*.006]];
  const joints=chain.map((bone,i)=>({
    bone,base:bone.quaternion.clone(),offset:i===2?end:chain[i+1].position.clone(),
    axis:V().fromArray(nominal[i]).multiply(new T.Vector3(sign,1,1)).normalize(),
@@ -38,7 +41,7 @@ function makeBraid(root,side,skin){
   if(delta.lengthSq()<1e-12)delta.copy(o.axis);
   point.copy(anchor).addScaledVector(delta.normalize(),length)
  }
- function solve(dt,inverse,rootRotation,speed){
+ function solve(dt,inverse,rootRotation,speed,still){
   if(upper&&fore&&hand){
    p[0].setFromMatrixPosition(upper.matrixWorld).applyMatrix4(inverse);
    p[1].setFromMatrixPosition(fore.matrixWorld).applyMatrix4(inverse);
@@ -57,12 +60,14 @@ function makeBraid(root,side,skin){
    if(length<.001)continue;
    a.setFromMatrixPosition(bone.matrixWorld).applyMatrix4(inverse);
    b.copy(o.offset).applyMatrix4(bone.matrixWorld).applyMatrix4(inverse).sub(a).normalize();
-   dir.copy(o.target).normalize().lerp(o.axis,[.31,.42,.49][i]).normalize();
-   // Preserve the loose outward silhouette for a fast turn instead of
-   // letting a trailing tip collapse towards the arm.
-   dir.x+=sign*clip(speed*speed*.0014,0,.09);
+   dir.copy(o.target).normalize().lerp(o.axis,[.79,.91,.94][i]).normalize();
+   // Centrifugal deflection is continuous. The lag still comes from the
+   // accumulated world-space velocity, independently on the two sides.
+   const swing=curve(.45,6.8,Math.abs(speed));
+   dir.x+=sign*swing*[.132,.354,.464][i];
+   dir.z+=swing*[0,.085,.22][i];
    c.copy(a).addScaledVector(dir.normalize(),length);
-   if(!o.initialized){
+   if(!o.initialized||still){
     o.initialized=true;point.copy(c);o.vel.setScalar(0)
    }else{
     old.copy(o.prev).applyMatrix4(inverse);
@@ -80,13 +85,15 @@ function makeBraid(root,side,skin){
    point.copy(c).add(delta);
    pin(o,a,length);
    for(let j=0;j<3;j++){
-    // A rear shoulder pad and the swept side of the cloak in F08.
-    if(i===0)point.z=Math.min(point.z,-.158);
-    if(i===1)point.z=Math.min(point.z,-.049);
-    // When the bow trails behind the sleeve the pendant has a longer lever
-    // than the last bone. Widen the constraint toward the flared cloak.
-    const outer=.414+.041*curve(-.023,-.108,point.z);
-    point.x=sign*Math.max(sign*point.x,[.213,.316,outer][i]);
+    // F08 back profile measured in body space. Keep the knot and the
+    // weighted tuft below it behind the flaring cape, relaxing only past
+    // its outer edge. A lateral hard stop would force the old A-pose.
+    const sideX=sign*point.x;
+    const clear=curve(.268,.434,sideX);
+    const coat=curve(1.177,.868,point.y);
+    const depth=[.153,.153+.068*coat,.171+.063*coat][i];
+    point.z=Math.min(point.z,-depth+clear*(depth+.064));
+    point.x=sign*Math.max(sideX,[.128,.119,.096][i]);
     point.y=Math.min(point.y,a.y-.066);
     if(upper&&fore&&hand){
      limitCapsule(p[0],p[1],.138);
@@ -268,10 +275,10 @@ function hairShader(mesh){
 function createDynamics(character,wand,reduced=false){
  const unpatch=hairShader(find(character,"Atlas_Locks"));
  const empty={restore(){},step(){},dispose(){unpatch?.()}};
- if(reduced||!character)return empty;
+ if(!character)return empty;
  const sk=find(character,"Atlas_Weave")?.skeleton;
  const chains=["L","R"].map(side=>makeBraid(character,side,sk)).filter(Boolean);
- const morph=clothShapes(character,wand),head=find(character,"head");
+ const morph=reduced?null:clothShapes(character,wand),head=find(character,"head");
  const inverse=new T.Matrix4(),root=Q(),face=Q(),prevRoot=Q(),prevHead=Q(),tmp=Q(),tip=V(),lastTip=V();
  let first=true,disposed=false;
  function restore(){if(!disposed)for(const chain of chains)chain.restore()}
@@ -291,13 +298,13 @@ function createDynamics(character,wand,reduced=false){
    if(!first){lastTip.sub(tip).applyQuaternion(root).multiplyScalar(1/dt);lift=-lastTip.y;rod=lastTip.z*.46+lastTip.x*.52+twist*.064}
    lastTip.copy(tip)
   }
-  morph.tick(dt,turn,twist,lift,rod);
-  for(const chain of chains)chain.solve(dt,inverse,root,twist);
+  morph?.tick(dt,turn,twist,lift,rod);
+  for(const chain of chains)chain.solve(dt,inverse,root,reduced?0:twist,reduced);
   first=false
  }
  function dispose(){
   if(disposed)return;
-  restore();disposed=true;morph.release();unpatch?.()
+  restore();disposed=true;morph?.release();unpatch?.()
  }
  return {restore,step,dispose}
 }

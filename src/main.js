@@ -359,9 +359,9 @@ var DEFAULT_SETTINGS = {
   customQuerySections: [],
   customCollectionSections: [],
   enableRoxy2DMascotMaster: true,
-  enableRoxy2DMascot: true,
+  enableRoxy2DMascot: false,
   roxy2DMinimized: true, // 首次打开只展示小名牌；已保存的展开/收起选择仍优先。
-  roxyForceLightweight2D: false,
+  roxyForceLightweight2D: true,
   roxyQuietMode: false,
   roxyPullToTopHintDismissed: false,
   roxySmartGestureHints: true,
@@ -779,12 +779,7 @@ var BangumiManagerPlugin = class extends Plugin {
       this.settings.baseFolderPath +
       "/动画库.base";
 
-    // 归一化二维馆藏记录员前置开关与子开关
-    if (typeof this.settings.enableRoxy2DMascotMaster !== "boolean") {
-      this.settings.enableRoxy2DMascotMaster =
-        this.settings.enableRoxy2DMascot !== false ||
-        Boolean(this.settings.roxyForceLightweight2D);
-    }
+    roxyMascotService.normalizeRoxy2DModeSettings(this, savedSettings);
 
     // 归一化分类图片路径：按语义划分为独立默认目录（附件/动画封面、附件/角色立绘、附件/画册典藏、附件/观片手札图片、附件/游戏封面）
     const CATEGORY_IMAGE_DEFAULTS = {
@@ -1966,6 +1961,7 @@ var BangumiManagerPlugin = class extends Plugin {
       if (!latest || typeof latest !== "object") return;
       const merged = Object.assign({}, DEFAULT_SETTINGS, latest);
       merged.bangumiSync = {...(latest.bangumiSync || {})};
+      roxyMascotService.normalizeRoxy2DModeSettings({settings:merged}, latest);
       if (this.settings && typeof this.settings === "object") {
         for (const k of Object.keys(this.settings)) {
           if (!Object.prototype.hasOwnProperty.call(merged, k)) {
@@ -4368,6 +4364,7 @@ if (this.settings.seasonViewMode === "current") {
           parsed.fields.中文名
         ) || file.basename,
         japaneseName: cleanMeta(parsed.fields.日文名),
+        titleAliases: cleanMeta(parsed.fields.番名别名),
         cover: cleanCover,
         state: cleanValue(
           parsed.fields.观看状态
