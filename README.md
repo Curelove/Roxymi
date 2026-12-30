@@ -147,6 +147,12 @@ https://github.com/Curelove/Roxymi
 
 ---
 
+## 支持作者
+
+如果洛琪米让你更享受整理收藏和追番的过程，欢迎通过[爱发电](https://afdian.com/a/curelove)支持我继续维护它。可以用微信或支付宝扫码。赞助完全自愿，所有功能都可免费使用。感谢你的支持，也欢迎直接反馈遇到的问题。
+
+<a href="https://afdian.com/a/curelove"><img src="assets/support/curelove.png" alt="Curelove 的爱发电赞助二维码，可用微信或支付宝扫码" width="260"></a>
+
 ## 本地开发与构建
 
 环境要求：Node.js 18 及以上版本。
