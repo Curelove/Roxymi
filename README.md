@@ -2,9 +2,11 @@
 
 管理追番进度、整理收藏、写观片手札。原名 Bangumi Manager。
 
-[Windows 桌面版和新版插件（Beta）](https://github.com/Curelove/Roxymi/releases/tag/v1.2.0-beta.1) · [插件正式版](https://github.com/Curelove/Roxymi/releases/latest) · [开发分支](https://github.com/Curelove/Roxymi/tree/dev)
+[Windows 桌面版和新版插件（Beta）](https://github.com/Curelove/Roxymi/releases/tag/v1.2.0-beta.2) · [插件正式版](https://github.com/Curelove/Roxymi/releases/latest) · [开发分支](https://github.com/Curelove/Roxymi/tree/dev)
 
 Windows 用户建议下载文件名以 **Roxymi-Setup** 开头的安装包。旧版插件目录名仍为 `bangumi-manager`，请保留已有档案与设置。公开包不附带个人三维角色模型。
+
+已安装 Beta 1 且无法自动重启更新时，可退出程序后用 Beta 2 安装包更新。想换一个看板娘，可以参考[角色包制作说明](https://github.com/Curelove/Roxymi/blob/v1.2.0-beta.2/mascot-packs.md)。
 
 ## Obsidian 插件正式版说明
 
