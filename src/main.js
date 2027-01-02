@@ -624,6 +624,7 @@ var BangumiScoreDashboardView = class extends ItemView {
       } catch (_) {}
       this.plugin._activeIllustWatcherCleanup = null;
     }
+    this.dashboardEl?._bm9RcDispose?.();
     this.dashboardEl = null;
     this.contentEl.empty();
   }
@@ -1249,7 +1250,8 @@ var BangumiManagerPlugin = class extends Plugin {
       )
     );
     this.registerEvent(
-      this.app.metadataCache.on("changed", (file) => {
+      this.app.metadataCache.on("changed", (file, data) => {
+        if (file && require("./library-arrival").takeCreate(this, file.path, data)) return;
         if (file && file.extension === "md" && characterArchiveService.isCharacterNotePath(this, file)) {
           if (this.isSelfWritingNote(file.path)) {
             return;
@@ -1962,13 +1964,9 @@ var BangumiManagerPlugin = class extends Plugin {
       const merged = Object.assign({}, DEFAULT_SETTINGS, latest);
       merged.bangumiSync = {...(latest.bangumiSync || {})};
       roxyMascotService.normalizeRoxy2DModeSettings({settings:merged}, latest);
+      let playbackOnly = false;
       if (this.settings && typeof this.settings === "object") {
-        for (const k of Object.keys(this.settings)) {
-          if (!Object.prototype.hasOwnProperty.call(merged, k)) {
-            delete this.settings[k];
-          }
-        }
-        Object.assign(this.settings, merged);
+        playbackOnly = require("./settings-snapshot.js").applySettingsSnapshot(this.settings, merged);
       } else {
         this.settings = merged;
       }
@@ -1978,7 +1976,8 @@ var BangumiManagerPlugin = class extends Plugin {
           ? this.settings.preferredEpisodeFiles
           : {};
       localMediaIndexService.ensureLocalMediaSettingsShape(this);
-      await this.refreshOpenDashboardViews().catch(() => {});
+      if (playbackOnly) this.refreshPlaybackInOpenDashboards();
+      else await this.refreshOpenDashboardViews().catch(() => {});
     } catch (err) {
       console.warn("[Bangumi Manager] 同步外部 data.json 变更失败:", err);
     }
@@ -3672,6 +3671,14 @@ views:
       frontmatter.fields.\u4E0B\u8F7D\u8DEF\u5F84
     );
     const sidMatch = String(frontmatter.fields["BGM\u94FE\u63A5"] || "").match(/\/subject\/(\d+)/i);
+    // Online-only notes may contain no local-media fields at all. A save
+    // check must not insert placeholders into an unrelated edit, including
+    // while the user is deciding which fields from a phone to accept.
+    if ((!downloadPath || downloadPath === "无") && !cleanValue(frontmatter.fields.本地更新状态) &&
+        !localMediaIndexService.hasNonEmptyBindingRecord(
+          localMediaIndexService.getAnimeBindingRecord(this, {file, subjectId:sidMatch?.[1] || ""}))) {
+      return "skipped";
+    }
     const watchedEpisodes = extractWatchedEpisodes(content);
     const result = localMediaIndexService.resolveAnimeLocalMedia(this, {
       file,
@@ -4254,7 +4261,7 @@ if (this.settings.seasonViewMode === "current") {
     const subjectTagsCache = this.loadSubjectTagsCache();
     let hasUncachedSubjectTags = false;
 
-    for (const file of this.app.vault.getMarkdownFiles()) {
+    for (const file of options.onlyFile ? [options.onlyFile] : this.app.vault.getMarkdownFiles()) {
       if (!this.isTargetNote(file)) {
         continue;
       }
@@ -7474,7 +7481,10 @@ if (this.settings.seasonViewMode === "current") {
     };
   }
 
-  async quickUpdateAnimeNote(item, updates) {
+  async quickUpdateAnimeNote(item, updates, guard = null) {
+    const fromMobile = typeof guard?.mobileExpectedContent === "string";
+    if (fromMobile && (!item?.file || item.isSamplePreviewItem ||
+        Object.keys(updates).some(key => !["watchedEpisodes", "score", "_skipAutoPush"].includes(key)))) return false;
     if (!item) return false;
     if (item.isSamplePreviewItem) {
       if (updates.watchedEpisodes !== undefined) {
@@ -7517,9 +7527,13 @@ if (this.settings.seasonViewMode === "current") {
     try {
       const file = item.file;
       const content = await this.app.vault.read(file);
+      if (fromMobile && ((guard.current && !guard.current()) || content !== guard.mobileExpectedContent || file.path !== guard.path ||
+          this.app.vault.getAbstractFileByPath(guard.path) !== file)) return false;
       let newContent = content;
 
-      if (updates.watchedEpisodes !== undefined) {
+      if (fromMobile) {
+        newContent = noteUtils.writeMobileFields(content, updates, this.settings.showPersonalScore !== false, Number(item.watchedEpisodes ?? 0));
+      } else if (updates.watchedEpisodes !== undefined) {
         newContent = updateWatchedEpisodes(newContent, updates.watchedEpisodes);
         const parsed = parseFrontmatter(newContent);
         if (parsed && parsed.fields && "已观看集数" in parsed.fields) {
@@ -7532,7 +7546,7 @@ if (this.settings.seasonViewMode === "current") {
         newContent = updateCalloutTableRow(newContent, "观看状态", updates.state);
       }
 
-      if (updates.score !== undefined) {
+      if (!fromMobile && updates.score !== undefined) {
         const rawScoreStr = String(updates.score ?? "").trim();
         const parsedScoreNum = Number(rawScoreStr);
         const isCleared =
@@ -7578,7 +7592,7 @@ if (this.settings.seasonViewMode === "current") {
       }
 
       // 若在桌面端调整了已看集数或下载目录，单次落盘内同步更新「本地更新状态」与信息卡表格，避免延后二次写盘引起页面跳变
-      if ((updates.watchedEpisodes !== undefined || updates.downloadPath !== undefined) && isDesktopNodeAvailable()) {
+      if (!fromMobile && (updates.watchedEpisodes !== undefined || updates.downloadPath !== undefined) && isDesktopNodeAvailable()) {
         const parsedMid = parseFrontmatter(newContent);
         const curDlPath = cleanValue(
           (parsedMid && parsedMid.fields && parsedMid.fields["下载路径"]) || item.downloadPath || ""
@@ -7614,20 +7628,38 @@ if (this.settings.seasonViewMode === "current") {
         }
       }
 
-      const syncedCallout = syncNoteCalloutFromFrontmatter(newContent);
+      const syncedCallout = fromMobile ? null : syncNoteCalloutFromFrontmatter(newContent);
       if (syncedCallout) {
         newContent = syncedCallout;
       }
 
+      if (fromMobile && newContent === content) return false;
       if (newContent !== content) {
-        await this.modifyNoteSafely(file, newContent, 3000);
+        if (fromMobile && typeof this.app.vault.process === "function") {
+          // Obsidian serializes read/modify/write. The desktop adapter uses a
+          // synchronous filesystem write in modifyNoteSafely after the check above.
+          const changed = new Error("预览之后笔记已改变");
+          this.markNoteSelfWrite(file.path, 3000);
+          try {
+            await this.app.vault.process(file, current => {
+              if (current !== content || file.path !== guard.path || (guard.current && !guard.current())) throw changed;
+              return newContent;
+            });
+          } catch (err) {
+            if (err === changed) return false;
+            throw err;
+          }
+          this.markNoteSelfWrite(file.path, 3000);
+        } else {
+          await this.modifyNoteSafely(file, newContent, 3000);
+        }
       }
 
       const prevWatchedEpisodesBeforeEdit = Number(item.watchedEpisodes) || 0;
       if (updates.watchedEpisodes !== undefined) {
         item.watchedEpisodes = updates.watchedEpisodes;
         try {
-          const companionSvc = getMediaCompanionCore();
+          const companionSvc = fromMobile ? null : getMediaCompanionCore();
           if (companionSvc && typeof companionSvc.clearCompletedResumePositions === "function") {
             companionSvc.clearCompletedResumePositions(this, item, Number(updates.watchedEpisodes) || 0);
           }
@@ -7640,7 +7672,7 @@ if (this.settings.seasonViewMode === "current") {
           episode: Number(updates.watchedEpisodes) || 0,
           status: item.state || "",
           detail: `看到第 ${updates.watchedEpisodes} 集`
-        }).catch(() => {});
+        }, { deferSave: fromMobile }).catch(() => {});
       }
       if (updates.state !== undefined) {
         item.state = updates.state;
@@ -7673,7 +7705,7 @@ if (this.settings.seasonViewMode === "current") {
             score: item.personalScore,
             status: item.state || "",
             detail: `个人评分更新为 ${item.personalScore} 分`
-          }).catch(() => {});
+          }, { deferSave: fromMobile }).catch(() => {});
         }
         if (!this.settings.personalRatingCache) {
           this.settings.personalRatingCache = {};
@@ -7683,7 +7715,7 @@ if (this.settings.seasonViewMode === "current") {
         } else {
           delete this.settings.personalRatingCache[file.path];
         }
-        await this.saveData(this.settings);
+        if (!fromMobile) await this.saveData(this.settings);
       }
       if (updates.downloadPath !== undefined) {
         item.downloadPath = updates.downloadPath;
@@ -7700,7 +7732,7 @@ if (this.settings.seasonViewMode === "current") {
 
       // v0.9.11 可选 Bangumi PAT 防抖自动推送队列（默认关闭，仅用户显式开启 autoPushOnEdit 且非云端拉回时入队）
       if (
-        !updates._skipAutoPush &&
+        !fromMobile && !updates._skipAutoPush &&
         (updates.watchedEpisodes !== undefined || updates.state !== undefined || updates.score !== undefined)
       ) {
         try {
@@ -7785,6 +7817,31 @@ if (this.settings.seasonViewMode === "current") {
           }
         }
       }
+    }
+  }
+
+  // Playback data belongs to the live stage. Never rebuild a dashboard just
+  // because its stage has not mounted yet. Its initial render reads settings.
+  refreshPlaybackInOpenDashboards() {
+    if (this.unloaded) return;
+    const roots = new Set();
+    const docs = new Set();
+    const workspace = this.app?.workspace;
+    if (typeof document !== "undefined") docs.add(document);
+    for (const leaf of workspace?.getLeavesOfType?.(BANGUMI_SCORE_DASHBOARD_VIEW_TYPE) || []) {
+      if (leaf.view?.dashboardEl) roots.add(leaf.view.dashboardEl);
+    }
+    // Markdown dashboards in Obsidian pop-out windows use their own document.
+    workspace?.iterateAllLeaves?.(leaf => {
+      if (leaf.view?.containerEl?.ownerDocument) docs.add(leaf.view.containerEl.ownerDocument);
+    });
+    for (const doc of docs) {
+      for (const root of doc.querySelectorAll(".curator-desk-root")) roots.add(root);
+    }
+    for (const root of roots) {
+      if (!root.isConnected) continue;
+      try { root._deskRuntime?.refreshPlayback?.(this); }
+      catch (err) { console.warn("[Bangumi Manager] 更新续播显示失败", err); }
     }
   }
 

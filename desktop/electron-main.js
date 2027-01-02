@@ -465,6 +465,10 @@ async function executeMainRequestUrl(opts) {
         } catch (_) {}
       }
 
+      // A cold Bangumi monthly list can take 40+ seconds even when a subject loads instantly.
+      // Keep the ordinary cutoff for every other URL. No renderer-provided timeout.
+      const longListing = (opts?.method || "GET") === "GET" &&
+        /^https:\/\/api\.bgm\.tv\/v0\/subjects\?type=2&year=\d{4}&month=(?:[1-9]|1[0-2])&sort=date&limit=50&offset=\d+$/.test(String(opts?.url));
       timer = setTimeout(() => {
         if (settled) return;
         settled = true;
@@ -472,7 +476,7 @@ async function executeMainRequestUrl(opts) {
           req.abort();
         } catch (_) {}
         reject(new Error("Request timeout"));
-      }, 28000);
+      }, longListing ? 65000 : 28000);
 
       req.on("response", (res) => {
         const chunks = [];

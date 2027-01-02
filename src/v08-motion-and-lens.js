@@ -1905,33 +1905,21 @@ function buildRecentWatchLens(items, events, ctx) {
   const now = new Date();
   now.setHours(0, 0, 0, 0);
 
+  // Only viewing progress has an episode count. Imports, ratings and
+  // note modification dates cannot establish that a show was watched.
   for (const ev of events || []) {
-    const rawTs = ev && (ev._d || ev.ts);
+    if (ev?.type !== "episode") continue;
+    const rawTs = ev._d || ev.ts;
     if (!rawTs) continue;
     const d = rawTs instanceof Date ? rawTs : new Date(rawTs);
     if (Number.isNaN(d.getTime())) continue;
     const key = fmtDayKey(d);
-    let weight = 1;
-    if (ev.type === "episode" && Number.isFinite(Number(ev.epTo)) && Number.isFinite(Number(ev.epFrom))) {
-      weight = Math.max(1, Math.min(24, Number(ev.epTo) - Number(ev.epFrom) + 1));
-    } else if (ev.delta) {
-      weight = Math.max(1, Number(ev.delta) || 1);
-    }
+    const first = Number(ev.epFrom), last = Number(ev.epTo);
+    const weight = first >= 1 && last >= first ? last - first + 1 : Number(ev.delta);
+    if (!Number.isSafeInteger(weight) || weight < 1) continue;
     counts.set(key, (counts.get(key) || 0) + weight);
     const matched = ev.item || itemByKey.get(String(ev.key || ev.itemKey || ev.title || ""));
     if (matched) pushDayItem(key, matched);
-  }
-
-  if (counts.size === 0) {
-    for (const it of items) {
-      const ts = itemUpdatedAt(it, ctx);
-      if (!ts) continue;
-      const d = new Date(ts);
-      if (Number.isNaN(d.getTime())) continue;
-      const key = fmtDayKey(d);
-      pushDayItem(key, it);
-      counts.set(key, (counts.get(key) || 0) + Math.max(1, Math.min(3, Number(it.watchedEpisodes) || 1)));
-    }
   }
 
   const weeks = 12;
@@ -2044,13 +2032,7 @@ function buildRecentWatchLens(items, events, ctx) {
     grid.appendChild(sq);
   }
 
-  const recentTitles = items
-    .filter((it) => (it.state === "在看" || it.state === "已看") && (itemUpdatedAt(it, ctx) || Number(it.watchedEpisodes) > 0))
-    .slice()
-    .sort((a, b) => itemUpdatedAt(b, ctx) - itemUpdatedAt(a, ctx) || (Number(b.watchedEpisodes) || 0) - (Number(a.watchedEpisodes) || 0))
-    .slice(0, 4);
-
-  return h("div.bm8-lens-card", [
+  const card = h("div.bm8-lens-card", [
     h("div.bm8-kpi-strip", [
       h("div.bm8-kpi", [
         h("span.bm8-kpi-label", { text: "近 12 周观看" }),
@@ -2089,33 +2071,50 @@ function buildRecentWatchLens(items, events, ctx) {
         ])
       ])
     ]),
-    drill.host,
-    recentTitles.length
-      ? h("div.bm8-sub-foot", [
-          h("span.bm8-sub-label", { text: "近期常看：" }),
-          h(
-            "div.bm8-inline-chips",
-            recentTitles.map((it) => {
-              const title = itemTitle(it);
-              const tot = parseInt(it.totalEpisodes, 10) || 0;
-              return h(
-                "button.bm8-mini-chip",
-                {
-                  attr: { type: "button", title: `在上方焦点舞台查看《${title}》` },
-                  on: { click: () => (ctx.onFocusSelect ? ctx.onFocusSelect(it) : ctx.openDetail && ctx.openDetail(it)) }
-                },
-                [
-                  h("span.bm8-mini-chip-title", { text: title }),
-                  h("span.bm8-mini-chip-meta.bm7-num", {
-                    text: tot ? `${Number(it.watchedEpisodes) || 0}/${tot}` : `${Number(it.watchedEpisodes) || 0}集`
-                  })
-                ]
-              );
-            })
-          )
-        ])
-      : null
+    drill.host
   ]);
+
+  // A new play time changes the four chips, not calendar cells or the
+  // day the user has expanded. Read each item's activity only once.
+  let shown = [];
+  const chips = h("div.bm8-inline-chips");
+  const footer = h("div.bm8-sub-foot", [
+    h("span.bm8-sub-label", { text: "近期常看：" }), chips
+  ]);
+  card._refreshRecentTitles = () => {
+    const titles = items
+      .filter(it => it.state === "在看" || it.state === "已看")
+      .map(it => ({it, ts: itemUpdatedAt(it, ctx), watched: Number(it.watchedEpisodes) || 0}))
+      .filter(row => row.ts || row.watched > 0)
+      .sort((a, b) => b.ts - a.ts || b.watched - a.watched)
+      .slice(0, 4)
+      .map(row => row.it);
+    if (titles.length === shown.length && titles.every((it, idx) => it === shown[idx])) return;
+    const focused = shown[Array.from(chips.children).indexOf(chips.ownerDocument.activeElement)];
+    chips.replaceChildren(...titles.map(it => {
+      const title = itemTitle(it);
+      const tot = parseInt(it.totalEpisodes, 10) || 0;
+      return h(
+        "button.bm8-mini-chip",
+        {
+          attr: { type: "button", title: `在上方焦点舞台查看《${title}》` },
+          on: { click: () => (ctx.onFocusSelect ? ctx.onFocusSelect(it) : ctx.openDetail && ctx.openDetail(it)) }
+        },
+        [
+          h("span.bm8-mini-chip-title", { text: title }),
+          h("span.bm8-mini-chip-meta.bm7-num", {
+            text: tot ? `${Number(it.watchedEpisodes) || 0}/${tot}` : `${Number(it.watchedEpisodes) || 0}集`
+          })
+        ]
+      );
+    }));
+    if (titles.length && !footer.parentNode) card.appendChild(footer);
+    if (!titles.length) footer.remove();
+    if (focused) chips.children[titles.indexOf(focused)]?.focus({preventScroll:true});
+    shown = titles;
+  };
+  card._refreshRecentTitles();
+  return card;
 }
 
 /** Lens 2：在看进度（完成度、剩余集数与预计补完时长） */
@@ -2963,6 +2962,9 @@ function renderWatchLensDeck(host, ctx = {}) {
 
   return {
     el: section,
+    refreshPlayback() {
+      track.querySelector('[data-slide-idx="0"] .bm8-lens-card')?._refreshRecentTitles?.();
+    },
     update(nextItems, nextEvents) {
       curItems = filterLensItems(nextItems);
       curEvents = nextEvents || [];

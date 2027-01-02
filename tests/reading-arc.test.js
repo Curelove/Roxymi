@@ -64,3 +64,38 @@ for(const reduced of [false,true]){
  view.close()
 }
 console.log("arc projection, bounds, wrap and reordering OK");
+const {coverLines}=require('../src/reading-arc.js');
+const measure=s=>Array.from(s).reduce((w,ch)=>w+(ch.codePointAt(0)<128?34:53),0);
+assert.deepEqual(coverLines("暗机 DARK MACHINE",measure),["暗机 DARK","MACHINE"]);
+assert.deepEqual(coverLines("  春日   ",measure),["春日"]);
+const long=coverLines("光".repeat(80),measure);
+assert.equal(long.length,6);
+assert.ok(long[5].endsWith("…"));
+assert.ok(long.every(s=>measure(s)<=408));
+assert.equal(coverLines('A'.repeat(24),measure).join(''),'A'.repeat(24));
+
+// Prewarming and selecting the same page must reuse work. A missing image,
+// including a vault read that never settles, must not prevent opening.
+require("node:test")("opening art is bounded, reused, cancellable and optional",{timeout:5000},async()=>{
+ const view=createArc(art,nop,nop,false);
+ const gates=new Map(),starts=[];
+ const list=Array.from({length:80},(_,i)=>({title:"Local "+i,cover:"app://art"+i,coverBytes(){
+  starts.push(i);
+  return new Promise((_,reject)=>gates.set(i,()=>reject(Error("unavailable"))))
+ }}));
+ view.set(list,0);view.set(list.slice(),0);
+ assert.deepEqual(starts,[0,1,79,2,78,3,77,4,76,5,75,6,74]);
+ let done=false;
+ const opening=view.openingArt().then(()=>{done=true});
+ gates.get(1)();gates.get(79)();
+ await Promise.resolve();assert.equal(done,false);
+ gates.get(0)();
+ await opening;
+ assert.ok(done);
+ view.set(list,3);
+ await view.openingArt();
+ assert.equal(starts.filter(i=>i===3).length,1);
+ assert.deepEqual(starts.slice(13),[7,8,9]);
+ view.close();
+ for(const release of gates.values())release()
+});

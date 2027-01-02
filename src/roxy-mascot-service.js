@@ -21,6 +21,9 @@ const {
   getPluginAssetResourceUrl
 } = require("./platform-env.js");
 
+const { addExpressionMenu, readStyle, playPose, packStyles } = require("./mascot-pack.js");
+const { bindBookmark, BOOKMARK_STYLES } = require("./roxy-bookmark.js");
+
 const ROXY_PORTRAIT_FILES = {
   idle: "roxy_explain.png",
   explain: "roxy_explain.png",
@@ -127,7 +130,7 @@ function resolveCustomPortraitOverride(plugin, stateKey) {
   return raw;
 }
 
-function applyCustomDialogueOverride(plugin, categoryOrState, defaultMessage) {
+function applyCustomDialogueOverride(plugin, categoryOrState, defaultMessage, state) {
   const customName = getMascotDisplayName(plugin);
   let msg = String(defaultMessage || "");
   if (customName !== "洛琪希") {
@@ -135,7 +138,12 @@ function applyCustomDialogueOverride(plugin, categoryOrState, defaultMessage) {
   }
   const pool = plugin?.settings?.customMascotDialogues;
   if (pool && typeof pool === "object") {
-    const candidates = STATE_ALIAS_MAP[categoryOrState] || [categoryOrState];
+    // Use state aliases for character reactions only. Never replace operational
+    // notices, recommendation data, or error messages with arbitrary pack lines.
+    const candidates = STATE_ALIAS_MAP[categoryOrState] || (
+      String(categoryOrState).startsWith("poke:") ?
+        STATE_ALIAS_MAP[state] || [state] : [categoryOrState]
+    );
     for (const k of candidates) {
       const list = pool[k];
       if (Array.isArray(list) && list.length > 0) {
@@ -2097,6 +2105,8 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
       isQuietMode ? " is-quiet-mode" : ""
     }${isMobile ? " is-mobile-roxy" : ""}`
   );
+  const style = readStyle(plugin.settings);
+  if (style && style.theme !== "inherit") widget.dataset.rxPackTheme = style.theme;
   widget.dataset.roxyState = coord.plushieState2D || coord.currentState || "explain";
   const cleanupLeafAnchor = bindRoxyLeafBoundsAnchor(widget, hostEl);
 
@@ -2224,7 +2234,8 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
   const failedPortraits = new Set();
   const applyStageMode = (targetState) => {
     // 若处于「百连击替身玩偶」状态，优先展示纽扣眼/Fumo玩偶 PNG
-    if (coord.plushieState2D) {
+    const toyPortrait = coord.plushieState2D && plugin.settings.customMascotPortraits?.plushie;
+    if (coord.plushieState2D && (!toyPortrait || failedPortraits.has(toyPortrait))) {
       widget.classList.remove("is-hd-portrait-mode");
       widget.classList.add("is-pixel-fallback-mode", "is-plushie-mode");
       hdPortraitHost.style.display = "none";
@@ -2234,7 +2245,7 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
       sync2DBandagePosition(coord.plushieState2D);
       return;
     }
-    widget.classList.remove("is-plushie-mode");
+    widget.classList.toggle("is-plushie-mode", !!coord.plushieState2D);
 
     const pose =
       ROXY_PORTRAIT_FILES[targetState] || ROXY_CHIBI_SPRITE_FILES[targetState]
@@ -2479,7 +2490,17 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
     bubbleFooter.classList.add("is-hidden");
   };
 
+  const bookmark = bindBookmark({
+    widget, stage, actor: pixelFallbackHost, sprite: chibiSpriteImg, container, plugin, coord,
+    prepare() {
+      hideBubble();
+      cancelActorAnimations(pixelFallbackHost);
+    },
+    pose: applyStageMode
+  });
+
   const showRecord = (record) => {
+    if (bookmark.busy()) bookmark.stop();
     if (!record || coord.runaway2D || coord.isPinballFlying2D) return;
     const nextState =
       ROXY_PORTRAIT_FILES[record.state] || ROXY_CHIBI_SPRITE_FILES[record.state]
@@ -2490,7 +2511,14 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
     applyStageMode(coord.plushieState2D || nextState);
 
     if (!record.skipBounce) {
-      triggerQBounce();
+      const slot = STATE_ALIAS_MAP[widget.dataset.roxyState]?.[0];
+      const action = style?.poses[slot];
+      if (action && widget.classList.contains("is-hd-portrait-mode")) {
+        cancelActorAnimations(hdPortraitHost);
+        playPose(hdPortraitHost, action, container);
+      } else {
+        triggerQBounce();
+      }
     }
 
     if (record.message) {
@@ -2632,6 +2660,7 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
 
   // 将气泡与立绘还原为当前最需要关注的首要事项（Card 0）
   const restoreToPrimary = (e) => {
+    bookmark.stop();
     if (e) {
       e.preventDefault();
       e.stopPropagation();
@@ -2689,6 +2718,7 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
   let hintShownDuringHold = false;
   let suppressNextClick = false;
   let activeScrollRaf = null;
+  const ownerWin = widget.ownerDocument.defaultView;
 
   const getScrollHost = () => {
     const primary =
@@ -2906,12 +2936,21 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
         }
       } catch (_) {}
     }
-    window.removeEventListener("pointermove", onWindowPointerMove);
-    window.removeEventListener("pointerup", onWindowPointerUp);
-    window.removeEventListener("pointercancel", onWindowPointerCancel);
-    window.removeEventListener("touchmove", onTouchMoveBlock, { passive: false });
+    ownerWin.removeEventListener("pointermove", onWindowPointerMove);
+    ownerWin.removeEventListener("pointerup", onWindowPointerUp);
+    ownerWin.removeEventListener("pointercancel", onWindowPointerCancel);
+    ownerWin.removeEventListener("touchmove", onTouchMoveBlock);
+    ownerWin.removeEventListener("blur", onWindowPointerCancel);
+    hitZone.removeEventListener("lostpointercapture", onWindowPointerCancel);
     clearPullTimers();
 
+    if (isCancel) {
+      suppressNextClick = true;
+      bookmark.stop();
+      resetPullVisuals(false, 0);
+      return;
+    }
+    if (maxDy >= 10 || hintShownDuringHold) bookmark.stop();
     const canPullTop = isDashboardScrollable();
     const effectiveDy = Math.max(currentDy, maxDy >= PULL_THRESHOLD + 8 && currentDy >= PULL_THRESHOLD * 0.65 ? maxDy : currentDy);
     const pulledEnough = !isCancel && canPullTop && effectiveDy >= PULL_THRESHOLD;
@@ -2949,7 +2988,7 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
 
   hitZone.addEventListener("pointerdown", (e) => {
     if (e.button !== undefined && e.button !== 0) return;
-    if (coord.isPinballFlying2D || coord.runaway2D) return;
+    if (isPointerDown || e.isPrimary === false || coord.isPinballFlying2D || coord.runaway2D || bookmark.busy()) return;
 
     isPointerDown = true;
     activePointerId = e.pointerId !== undefined ? e.pointerId : null;
@@ -3011,10 +3050,12 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
       }, 3000);
     }
 
-    window.addEventListener("pointermove", onWindowPointerMove);
-    window.addEventListener("pointerup", onWindowPointerUp);
-    window.addEventListener("pointercancel", onWindowPointerCancel);
-    window.addEventListener("touchmove", onTouchMoveBlock, { passive: false });
+    ownerWin.addEventListener("pointermove", onWindowPointerMove);
+    ownerWin.addEventListener("pointerup", onWindowPointerUp);
+    ownerWin.addEventListener("pointercancel", onWindowPointerCancel);
+    ownerWin.addEventListener("touchmove", onTouchMoveBlock, { passive: false });
+    ownerWin.addEventListener("blur", onWindowPointerCancel);
+    hitZone.addEventListener("lostpointercapture", onWindowPointerCancel);
   });
 
   // 右键立绘可直接还原到「首要事项」
@@ -3027,6 +3068,7 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
     e.preventDefault();
     e.stopPropagation();
 
+    if (bookmark.busy()) return;
     if (suppressNextClick) {
       suppressNextClick = false;
       return;
@@ -3152,6 +3194,9 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
       return;
     }
 
+    // Five real taps in a short interval are independent of the older 15-second streak.
+    if (bookmark.tap(now, e?.shiftKey)) return;
+
     if (coord.pokeStreak >= 5) {
       const pokeReaction = buildOverPokeReaction(coord.pokeStreak);
       emitRoxyEvent(
@@ -3188,6 +3233,20 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
   };
 
   hitZone.onclick = handleCharacterClick;
+
+  // The list contains expression IDs only. A local performance must not dispatch
+  // plugin commands, write history or notify a second dashboard.
+  addExpressionMenu(ctrlsGroup, style?.menu, (slot, label, fallback) => {
+    if (coord.plushieState2D || coord.isPinballFlying2D || coord.runaway2D) return;
+    const state = Object.keys(ROXY_PORTRAIT_FILES).find(key => STATE_ALIAS_MAP[key]?.[0] === slot);
+    if (!state) return;
+    showRecord({
+      type:"pack:preview", state, userInitiated:true,
+      badgeText:mascotName + " · " + label,
+      message:applyCustomDialogueOverride(plugin, slot, fallback, state)
+    });
+    revealDockTemporarily2D();
+  });
 
   // 静默值守模式切换（贴上嘴部白色小封条动效 / 刻舟求剑式独立原位飘落解封动效 + 拦截非主动点击气泡）
   let bandageAnimTimer2D = null;
@@ -3388,6 +3447,8 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
   let wandHintTimer = null;
   coord.listeners2D.add(showRecord);
   widget._cleanupRoxy = () => {
+    bookmark.stop();
+    finishPointerInteraction(true);
     coord.listeners2D.delete(showRecord);
     if (typeof cleanupLeafAnchor === "function") {
       cleanupLeafAnchor();
@@ -3407,13 +3468,11 @@ function mountRoxy2DMascot(plugin, container, state, helpers = {}) {
     });
     if (dockRevealTimer2D) clearTimeout(dockRevealTimer2D);
     if (activeScrollRaf) cancelAnimationFrame(activeScrollRaf);
-    window.removeEventListener("pointermove", onWindowPointerMove);
-    window.removeEventListener("pointerup", onWindowPointerUp);
-    window.removeEventListener("pointercancel", onWindowPointerCancel);
     if (bubbleTimer) clearTimeout(bubbleTimer);
     if (typeof cancelPinballAnim === "function") {
       cancelPinballAnim();
       cancelPinballAnim = null;
+      coord.isPinballFlying2D = false;
     }
   };
 
@@ -3652,6 +3711,8 @@ function runSoloPinballFlight(actorStageEl, options = {}) {
  */
 function getRoxy2DMascotStyles() {
   return [
+    BOOKMARK_STYLES,
+    packStyles,
     /* 单次 Q 弹玩偶动效（底部中心锚定 50% 100%，按下微缩，松手或切换台词时单次 Q 弹回弹，平时静止不晃） */
     "@keyframes roxy-q-bounce{0%{transform:scaleX(1) scaleY(1);}28%{transform:scaleX(1.065) scaleY(0.885);}60%{transform:scaleX(0.96) scaleY(1.048);}82%{transform:scaleX(1.016) scaleY(0.988);}100%{transform:scaleX(1) scaleY(1);}}",
     "@keyframes roxy-bubble-pop{0%{opacity:0;transform:translateY(8px) scale(0.91);}70%{opacity:1;transform:translateY(-2px) scale(1.015);}100%{opacity:1;transform:translateY(0) scale(1);}}",

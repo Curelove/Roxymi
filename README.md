@@ -1,23 +1,28 @@
 # 洛琪米 Roxymi
 
-洛琪米（Roxymi，原 Bangumi Manager）提供 Windows 桌面端和 Obsidian 插件。这是测试版，正式版仍保留在 1.1.2。
+记录追番进度，把喜欢的作品、角色和画作放在一起。Windows 版可以独立使用，也可以在 Obsidian 里管理同一个档案库。
 
-### 选择下载文件
+**1.2.0 Beta 3 预发布** · [Windows 安装包](https://github.com/Curelove/Roxymi/releases/download/v1.2.0-beta.3/Roxymi-Setup-1.2.0-beta.3-win-x64.exe) · [便携 ZIP](https://github.com/Curelove/Roxymi/releases/download/v1.2.0-beta.3/Roxymi-v1.2.0-beta.3-win-x64.zip) · [校验文件](https://github.com/Curelove/Roxymi/releases/download/v1.2.0-beta.3/SHA256SUMS.txt) · [全部附件](https://github.com/Curelove/Roxymi/releases/tag/v1.2.0-beta.3)
 
-- **Windows 10 / 11 x64** 建议下载 `Roxymi-Setup-1.2.0-beta.2-win-x64.exe`，退出旧版后双击安装。已有安装版可选原目录。
-- 便携使用请完整解压 `Roxymi-v1.2.0-beta.2-win-x64.zip`，打开文件夹内的 `Bangumi-Manager.exe`。安装版和便携版任选一种。
-- **Obsidian** 请保留插件目录名 `bangumi-manager`，仅更新同一版本的 `main.js` 和 `manifest.json`，保留原有设置和笔记。
-- Windows 包暂未签名。请从本仓库下载，可用 `SHA256SUMS.txt` 核对文件。首次试用建议先备份档案。
+### 这次可以试什么
 
-### 本次变化
+- **画册典藏**　打开「在线搜图」，试试「洛琪希」。从动画官网立绘到水魔法、旅途和日常，19 项精选按构图排版。未关联本地图片也可以直接看 Pixiv 的公开预览，点击可放大并查看原帖。
+- **评分对比**　在「我的收藏」中选择作品，查看它在首播季度的位置。「在线对比」也能查收藏之外的作品。来源响应慢时先展示可用结果，注意区分暂列和全季排名。
+- **追番**　切换到「节目单」时旧卡片保持原尺寸。试试随机收录、从全部番剧打开在线观看入口，或把喜欢的片段记进手札。
+- **动画资讯**　可以在应用里看《无职转生》相关更新，选择「不感兴趣」后停止该主题的推荐。
+- **自愿支持**　「支持作者」的二维码直达「Roxymi赞助」。想领取像素纪念，请先在常用的那一端取码，再按应用提示留言。付款核验和私信回复由作者手动处理。
 
-- 新增独立桌面端。可在「设置中心 → 软件版本与更新」选择自动下载、仅提醒或关闭。下载后等你点击「重启并更新」才安装。支持忽略单个版本，手动检查可再次查看。稳定版用户无需切换到测试版。
-- 更新三维档案馆的翻阅、阅读与猜番体验。公开包不附带个人制作的三维角色模型和动作工程，仍可使用档案浏览功能。
-- 增加个人评分、短评浏览和同步前核对。旧版 Bangumi 令牌需要在使用的设备上验证迁移。
-- 追番任务可交给 qBittorrent 或兼容 aria2 的下载工具，包含 FluxDown 和 Motrix 的连接预设。请使用自己有权下载的内容。
+### 安装与升级
 
+- Windows 10 / 11 x64 推荐下载 `Roxymi-Setup-1.2.0-beta.3-win-x64.exe`。保存工作并退出旧版，双击安装。若曾把自备模型或其他文件放进安装目录，请先备份到别处，安装时旧程序目录会被替换。
+- 便携版请将 `Roxymi-v1.2.0-beta.3-win-x64.zip` 完整解压至新目录，再打开里面的 `Bangumi-Manager.exe`。安装版和便携版任选一种。
+- Obsidian 请下载同版本的 [main.js](https://github.com/Curelove/Roxymi/releases/download/v1.2.0-beta.3/main.js) 和 [manifest.json](https://github.com/Curelove/Roxymi/releases/download/v1.2.0-beta.3/manifest.json)，放入仓库的 `.obsidian/plugins/bangumi-manager/`，再到「设置 → 第三方插件」启用或重载插件。升级时只替换这两个文件，保留 `data.json` 和笔记。
+- Windows 包暂未签名。请从本仓库下载，使用 [SHA256SUMS.txt](https://github.com/Curelove/Roxymi/releases/download/v1.2.0-beta.3/SHA256SUMS.txt) 核对。首次试用建议备份档案。详见[桌面版使用说明](https://github.com/Curelove/Roxymi/blob/v1.2.0-beta.3/desktop/桌面版使用说明.md)。
 
-[获取测试版](https://github.com/Curelove/Roxymi/releases/tag/v1.2.0-beta.2) · [桌面版使用说明](desktop/桌面版使用说明.md)
+### 试用前请注意
+
+- 公开包不附带个人三维角色模型和动作工程。画册不内置精选画作或原图，打开相关分组后由你的设备直接请求来源网站。Pixiv 等站点可能需要另行配置网络。无法取得完整预览时，页面会标出分享局部或读取失败。请尊重作者对保存和使用作品的要求。
+- 本次为测试版，稳定版仍为 1.1.2。遇到问题欢迎在 [Issues](https://github.com/Curelove/Roxymi/issues) 提供版本、操作路径和已遮挡个人信息的截图。请勿公开账号凭据、订单号、领取码、回执或个人资料库。
 
 ## 从源码构建
 
@@ -171,9 +176,7 @@ https://github.com/Curelove/Roxymi
 
 ## 支持作者
 
-如果洛琪米让你更享受整理收藏和追番的过程，欢迎通过[爱发电](https://afdian.com/a/curelove)支持我继续维护它。可以用微信或支付宝扫码。赞助完全自愿，所有功能都可免费使用。感谢你的支持，也欢迎直接反馈遇到的问题。
-
-<a href="https://afdian.com/a/curelove"><img src="assets/support/curelove.png" alt="Curelove 的爱发电赞助二维码，可用微信或支付宝扫码" width="260"></a>
+追番、收藏和同步等功能免费。欢迎通过 [Roxymi赞助](https://afdian.com/order/create?plan_id=6227a234042011f2946b525400c8052f&product_type=0) 自愿支持维护。方案为 5 元/月，核验后可领取一份像素纪念。若误付为自选金额，请先查看应用内的补领说明，无需重复付款。
 
 ## 本地开发与构建
 

@@ -2,6 +2,14 @@
 module.exports=`
 .bm-orrery.orr-light{background:#f4f5f7;--gap:clamp(20px,4.1vw,104px);--rail:clamp(126px,17vh,188px)}
 .bm-orrery .orr-wash{transition:background-color .45s}
+.bm-orrery.orr-light[data-scene=ready]:not(.orr-table,.orr-playing,.orr-reading) .orr-wash{
+ background:linear-gradient(90deg,#111c31df 0%,#1d293e91 29%,transparent 45%),
+ linear-gradient(180deg,#17182ab0,transparent 16%,transparent calc(100% - var(--rail) - 7vh),#12172769 calc(100% - var(--rail) + 2vh),#101625 100%)}
+.bm-orrery.orr-light[data-scene=loading]:not(.orr-playing){background:linear-gradient(165deg,#fffdf7,#e8eef7);color:#263852}
+.bm-orrery.orr-light.orr-night[data-scene=loading]:not(.orr-playing){background:linear-gradient(165deg,#252a46,#11182a);color:#fff0d6}
+.bm-orrery.orr-light[data-scene=loading]:not(.orr-playing) :is(.orr-blurb,.orr-bar,.orr-tools,.orr-wash){visibility:hidden}
+.bm-orrery.orr-light[data-scene=loading]:not(.orr-playing) .orr-status{display:flex;align-items:center;gap:12px;background:none;color:inherit;top:50%;left:50%;right:auto;translate:-50% -50%;white-space:nowrap;letter-spacing:.08em}
+.bm-orrery.orr-light[data-scene=loading]:not(.orr-playing) .orr-status svg{order:-1;width:27px;height:27px;color:#ae874e;stroke-width:1}
 .bm-orrery.orr-light.orr-table:not(.orr-night) .orr-wash{background:linear-gradient(180deg,#fffdfa87 0%,#fffefa00 19%,transparent 70%,#f4f6fbac 83%,#f8f8f9fa 100%)}
 .bm-orrery.orr-light:not(.orr-night) .orr-top{color:#243451;border-color:#53688724;background:linear-gradient(105deg,#ffffffab,#fffcf6af);backdrop-filter:blur(18px)}
 .bm-orrery.orr-light:not(.orr-night) .orr-brand svg{color:#9c7133}
@@ -38,7 +46,7 @@ module.exports=`
  .bm-orrery.orr-light.orr-table .orr-actions button{padding:9px}
 }
 @media(max-width:880px){
- .bm-orrery.orr-light.orr-table .orr-pager{bottom:18vh;left:auto;right:var(--gap);transform:none}
+ .bm-orrery.orr-light.orr-table .orr-pager{bottom:max(18vh,86px);left:auto;right:var(--gap);transform:none}
  .bm-orrery.orr-light.orr-table:not(.orr-night) .orr-pager{background:#ffffffbd;backdrop-filter:blur(18px)}
  .bm-orrery.orr-light.orr-table .orr-blurb{grid-template-columns:minmax(0,1fr) auto}
  .bm-orrery.orr-light.orr-table .orr-actions{grid-column:2}
@@ -57,6 +65,8 @@ module.exports=`
  .bm-orrery.orr-light.orr-table .orr-title{font-size:20px}
  .bm-orrery.orr-light.orr-table .orr-layers small,.bm-orrery.orr-light.orr-table .orr-info{display:none}
  .bm-orrery.orr-light.orr-table .orr-layers{top:calc(var(--bar) + 4px)}
+}
+@media(min-width:881px) and (max-height:640px){
  .bm-orrery.orr-light.orr-table .orr-pager{bottom:3.6vh}
 }
 `;

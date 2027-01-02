@@ -1,3 +1,4 @@
+const { metadataPart, noteFieldIssues } = require("./note-scope");
 const {
   tryRequireNode,
   isDesktopNodeAvailable,
@@ -84,6 +85,7 @@ function parseFrontmatter(content) {
   };
 }
 function extractWatchedEpisodes(content) {
+  content = metadataPart(String(content || ""));
   const patterns = [
     /\*\*已观看集数\s*：\s*\*\*\s*(\d+(?:\.\d+)?)/,
     /\*\*已观看集数\s*:\s*\*\*\s*(\d+(?:\.\d+)?)/,
@@ -1230,6 +1232,8 @@ function scoreTable(content) {
   return {lines,key,start,end,anchor,table:lines.slice(start,end)};
 }
 function updateScoreFields(content, cachedUser, cachedPersonal, visible = true) {
+  const main = metadataPart(content);
+  if (main !== content) return updateScoreFields(main, cachedUser, cachedPersonal, visible) + content.slice(main.length);
   const parsed = parseFrontmatter(content);
   if (!parsed) return content;
   const score = resolvePersonalScore(parsed.fields, cachedPersonal, cachedUser);
@@ -1256,6 +1260,8 @@ function writePersonalScore(content, score, visible = true) {
 }
 
 function updateFolderLine(content, result) {
+  const main = metadataPart(content);
+  if (main !== content) return updateFolderLine(main, result) + content.slice(main.length);
   const normalizedResult =
     typeof result === "string"
       ? {
@@ -1795,6 +1801,8 @@ function synchronizeBangumiScoreFields(
 
 
 function updateWatchedEpisodes(content, count) {
+  const main = metadataPart(content);
+  if (main !== content) return updateWatchedEpisodes(main, count) + content.slice(main.length);
   const patterns = [
     /(\*\*已观看集数\s*：\s*\*\*\s*)\d+(?:\.\d+)?/,
     /(\*\*已观看集数\s*:\s*\*\*\s*)\d+(?:\.\d+)?/,
@@ -1808,9 +1816,36 @@ function updateWatchedEpisodes(content, count) {
   }
   const parsed = parseFrontmatter(content);
   if (parsed) {
-    return content.replace(parsed.full, parsed.full + `\n\n**已观看集数**： ${count}`);
+    return content.replace(parsed.full, () => parsed.full + `\n\n**已观看集数**： ${count}`);
   }
   return `**已观看集数**： ${count}\n\n` + content;
+}
+
+// Restrict mobile edits to the fields the user saw in the preview. Keep the
+// rewatch log and journal byte-for-byte, even when those quote our own syntax.
+function writeMobileFields(content, updates, visible, current) {
+  const meta = metadataPart(content);
+  const parsed = parseFrontmatter(meta);
+  if (!parsed) return content;
+  const issues = noteFieldIssues(meta, current);
+  if ((updates.watchedEpisodes !== undefined && issues.watchedEpisodes) ||
+      (updates.score !== undefined && issues.score)) return content;
+  let result = meta;
+  if (updates.watchedEpisodes !== undefined) {
+    const ep = updates.watchedEpisodes;
+    result = updateWatchedEpisodes(meta, ep);
+    if ("已观看集数" in parsed.fields) result = updateFrontmatterField(result, "已观看集数", String(ep));
+    result = updateCalloutTableRow(result, "已观看集数", String(ep));
+    if (extractWatchedEpisodes(result) !== ep || noteFieldIssues(result, ep).watchedEpisodes) return content;
+  }
+  if (updates.score !== undefined) {
+    result = writePersonalScore(result, updates.score, visible);
+    const fields = parseFrontmatter(result)?.fields;
+    if (!fields || resolvePersonalScore(fields) !== updates.score ||
+        (updates.score === null && fields.我的评分已清除 !== "是")) return content;
+  }
+  if (meta.includes("\r\n")) result = result.replace(/\r?\n/g, "\r\n");
+  return result + content.slice(meta.length);
 }
 
 function updateCalloutTableRow(content, fieldName, newValue) {
@@ -1824,6 +1859,8 @@ function updateCalloutTableRow(content, fieldName, newValue) {
 }
 
 function syncNoteCalloutFromFrontmatter(content) {
+  const main = metadataPart(content);
+  if (main !== content) return syncNoteCalloutFromFrontmatter(main) + content.slice(main.length);
   const parsed = parseFrontmatter(content);
   if (!parsed || !parsed.fields) return content;
   // 排除角色典藏笔记与非动画笔记，防止向角色笔记误注入“已观看集数”等字段
@@ -2901,6 +2938,7 @@ module.exports = {
   hasBaseView,
   appendSeasonView,
   updateWatchedEpisodes,
+  writeMobileFields,
   updateCalloutTableRow,
   syncNoteCalloutFromFrontmatter,
   addNoteTag,

@@ -4,6 +4,31 @@ const {RoundedBoxGeometry}=require('three/addons/geometries/RoundedBoxGeometry.j
 const mix=(a,b,t)=>a+(b-a)*t,clip=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
 const smooth=x=>{x=clip(x);return x*x*(3-2*x)};
 
+// Title cards are also used permanently when a cover is unavailable.
+// Keep words intact where possible, measuring in the actual canvas font.
+function coverLines(title,measure){
+ const lines=[];
+ let line="";
+ const push=()=>{if(line.trim())lines.push(line.trim());line=""};
+ for(const token of title.trim().match(/[a-zA-Z0-9]+|\s+|./gu)||[]){
+  if(measure(line+token)>408)push();
+  if(lines.length===6)break;
+  for(const ch of token){
+   if(!line&&!ch.trim())continue;
+   if(measure(line+ch)>408)push();
+   if(lines.length===6)break;
+   line+=ch
+  }
+ }
+ push();
+ if(lines.length===6&&lines.join("").replace(/\s/g,"")!==title.replace(/\s/g,"")){
+  const end=Array.from(lines[5]);
+  while(end.length&&measure(end.join("")+"…")>408)end.pop();
+  lines[5]=end.join("")+"…"
+ }
+ return lines
+}
+
 // A bounded window on a circular shelf. Every visible copy has a distinct
 // identity. Only an offstage copy may receive a different cover on scroll.
 function slotsFor(n,at){
@@ -135,8 +160,8 @@ function createArc(art,dispose,wake,reduced){
   else{
    const g=c.createLinearGradient(0,0,512,645);g.addColorStop(0,'#839abd');g.addColorStop(1,'#303f63');c.fillStyle=g;c.fillRect(0,0,512,645);
    c.fillStyle='#fff6df';c.textAlign='center';c.font='bold 53px SimSun';
-   const t=Array.from(a.title);
-   for(let i=0;i<Math.min(t.length,42);i+=7)c.fillText(t.slice(i,i+7).join(''),256,255+i*9,408)
+   const lines=coverLines(a.title,text=>c.measureText(text).width);
+   lines.forEach((line,index)=>c.fillText(line,256,343+(index-(lines.length-1)*.5)*65,408))
   }
   c.restore();
   c.fillStyle='#24304a';c.font='bold 36px "Microsoft YaHei"';c.textAlign='left';
@@ -178,11 +203,24 @@ function createArc(art,dispose,wake,reduced){
   impulse=clip(impulse+d,-1.4,1.4);
   heading=Math.sin((pos+1)*1.093)*.097;
   for(const s of slots){
-   if(s.item&&desired.has(s.index)&&items[s.index]===s.item&&Math.abs(s.dx-desired.get(s.index)-d)<.01){
+   if(s.item&&desired.has(s.index)&&items[s.index]===s.item&&(!d||Math.abs(s.dx-desired.get(s.index)-d)<.01)){
+    // Jumping directly to a different title has no staged slide. Keep
+    // matching artwork and pending reads even if its slot changes sides.
+    if(!d&&s.dx!==desired.get(s.index)){s.arrive=1;s.float=0}
     s.dx=desired.get(s.index);desired.delete(s.index)
    }else{s.item=null;s.token=null;s.root.visible=false}
   }
-  for(const [i,dx] of desired){const s=slots.find(x=>!x.item);s.dx=dx;fill(s,i);s.arrive=d&&!reduced?.001:1}
+  for(const [i,dx] of desired){const s=slots.find(x=>!x.item);s.dx=dx;s.art=fill(s,i);s.arrive=d&&!reduced?.001:1}
+ }
+ // The closest local covers are already decoding alongside the model.
+ // Never gate a room on remote art or an unresponsive vault.
+ async function openingArt(){
+  const local=slots.filter(s=>s.item?.coverBytes&&Math.abs(s.dx)<=1).map(s=>s.art);
+  if(!local.length)return;
+  let timer;
+  try{
+   await Promise.race([Promise.allSettled(local),new Promise(resolve=>{timer=setTimeout(resolve,96)})])
+  }finally{clearTimeout(timer)}
  }
  function set(list,at,d=0,order=false){
   if(!reduced&&order&&items.length){
@@ -263,6 +301,14 @@ function createArc(art,dispose,wake,reduced){
   const surfaces=slots.filter(s=>s.item&&s.root.visible&&s.hero.visible).flatMap(s=>s.stat.visible?[s.surface,s.stat]:[s.surface]);
   return ray.intersectObjects(surfaces,false)[0]?.object.userData.slot??null
  }
- return {scene,camera,sight,hit,set,frame,guide,spacing,hover(s){if(s!==hover){hover=s;linger=0;wake()}},drag(v,direct=false){hold=true;pull=clip(v,-1,1);if(direct){twist=pull;slide=0}linger=0},release(){hold=false;pull=0},close(){closed=true;dispose(scene)}}
+ return {scene,camera,sight,hit,set,frame,guide,spacing,openingArt,
+  reduceMotion(v){
+   reduced=v;
+   if(!v)return;
+   if(queued){layout(...queued);queued=null}
+   delay=anim=slide=impulse=0;
+   for(const s of slots)s.arrive=1
+  },
+  hover(s){if(s!==hover){hover=s;linger=0;wake()}},drag(v,direct=false){hold=true;pull=clip(v,-1,1);if(direct){twist=pull;slide=0}linger=0},release(){hold=false;pull=0},close(){closed=true;dispose(scene)}}
 }
-module.exports={createArc,place,slotsFor};
+module.exports={createArc,place,slotsFor,coverLines};

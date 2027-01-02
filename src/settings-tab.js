@@ -1290,7 +1290,7 @@ module.exports = function createSettingsTabClass({
       key: "intent-sync",
       label: "连接账号与同步",
       hint: "账号、凭据与数据同步",
-      match: rec => /令牌|授权|账号|同步|凭据|Bangumi ID|私密/.test(rec.origNameText)
+      match: rec => /令牌|授权|账号|同步|手机互通|凭据|Bangumi ID|私密/.test(rec.origNameText)
     },
     {
       key: "intent-play",
@@ -3061,6 +3061,7 @@ module.exports = function createSettingsTabClass({
       this.addGamePlaytimeTrackerSettings(container, true);
       this.addGameCapsuleSettings(container, true);
     }
+    if (!isMobile) this.addMobileSyncSetting(container);
     this.addNasBridgeSettings(container, false);
 
     const demoGuideItems = [];
@@ -3231,6 +3232,7 @@ module.exports = function createSettingsTabClass({
     });
     this.addBangumiUserSetting(container);
     this.addBangumiSyncSettings(container, false);
+    if (!isMobile) this.addMobileSyncSetting(container);
     this.addBangumiSettings(container, { skipHeading: true });
     this.addNetabaSettings(container, false, { skipHeading: true });
 
@@ -4295,7 +4297,7 @@ module.exports = function createSettingsTabClass({
     new Setting(container)
       .setName("看板娘角色扩展与台词替换工坊")
       .setDesc(
-        "支持将洛琪希自定义为任意角色名称、为 8 种情绪状态单独指定本地立绘图片，并自定义各情绪台词或配置全局关键词替换规则。"
+        "预览和应用角色包，也可以单独设置形象、台词和称呼。"
       )
       .addButton((button) => {
         button
@@ -4308,7 +4310,7 @@ module.exports = function createSettingsTabClass({
               contentEl.style.maxWidth = "720px";
               contentEl.createEl("h2", { text: "看板娘角色扩展与台词替换工坊" });
               contentEl.createEl("p", {
-                text: "您可以在此把看板娘替换为任意喜爱的角色：自定义角色称呼、为各情绪状态绑定本地图片路径（或 URL），并自定义台词库或关键词替换（留空则自动回退至洛琪希默认配置。隐藏彩蛋提示：连续点击记录员 100 下将触发百戳玩偶替身或全屏弹珠逃跑反应，可通过下方 plushie 槽位自定义替身玩偶图）。"
+                text: "角色包只改变看板娘的外观、动作和台词。可在预览区点选表情，应用前不会更改当前配置。"
               }).style.opacity = "0.82";
 
               const settings = this.plugin.settings;
@@ -4320,7 +4322,8 @@ module.exports = function createSettingsTabClass({
               }
 
               require("./mascot-pack").addPackPicker(contentEl, settings,
-                () => this.saveAndRefreshMascot(), () => modal.onOpen());
+                () => this.plugin.saveSettings(), () => modal.onOpen(),
+                () => require("./v07-adapters.js").applyDeskPreferences(this.plugin, {mascot:true}));
               new Setting(contentEl)
                 .setName("自定义看板娘角色名称")
                 .setDesc("留空默认显示「洛琪希」。填写后将自动替换界面头衔与默认台词中的「洛琪希」称呼。")
@@ -4356,9 +4359,11 @@ module.exports = function createSettingsTabClass({
                       : "支持本地绝对路径（如 D:/pics/char_guide.png）、仓库内相对路径或 https 图片链接"
                   )
                   .addText((text) => {
+                    const current = String(settings.customMascotPortraits[st.key] || "");
+                    const embedded = current.startsWith("data:image/png;base64,");
                     text
-                      .setPlaceholder("留空使用内置洛琪希形象")
-                      .setValue(String(settings.customMascotPortraits[st.key] || ""))
+                      .setPlaceholder(embedded ? "已使用包内图片，可填写路径替换" : "留空使用常态图或内置形象")
+                      .setValue(embedded ? "" : current)
                       .onChange(async (val) => {
                         const clean = String(val || "").trim();
                         if (clean) {
@@ -4467,10 +4472,17 @@ module.exports = function createSettingsTabClass({
 
               const resetBtn = footer.createEl("button", { text: "↺ 一键恢复默认洛琪希配置" });
               resetBtn.onclick = async () => {
-                settings.customMascotName = "";
-                settings.customMascotPortraits = {};
-                settings.customMascotDialogues = {};
-                await this.saveAndRefreshMascot();
+                if (resetBtn.disabled) return;
+                resetBtn.disabled = true;
+                try {
+                  await require("./mascot-pack").savePack(settings, {
+                    customMascotName:"", customMascotPortraits:{}, customMascotDialogues:{}, customMascotStyle:null
+                  }, false, () => this.plugin.saveSettings());
+                } catch {
+                  new Notice("保存失败，已保留原配置。请重试。");
+                  return;
+                } finally { resetBtn.disabled = false; }
+                require("./v07-adapters.js").applyDeskPreferences(this.plugin, {mascot:true});
                 modal.onOpen();
               };
 
@@ -6668,12 +6680,24 @@ await this.saveAndSynchronizeNoteScores();
             const live = companionCore.ensureAnimeCompanionSettings(this.plugin);
             live.resumePositions = {};
             await this.plugin.saveSettings();
+            this.plugin.refreshPlaybackInOpenDashboards?.();
             new Notice("已清空全部未看完的续播断点");
             this.display();
           });
         });
       }
     }
+  }
+
+  addMobileSyncSetting(container) {
+    new Setting(container)
+      .setName("手机互通")
+      .setDesc("手机用浏览器看番、记进度和评分。可通过同一网络或个人云盘传文件，无需安装 Obsidian。")
+      .addButton(b => b.setButtonText("打开手机互通").onClick(() => {
+        const modal = new Modal(this.app);
+        modal.onOpen = () => require("./mobile-settings").renderMobileSync(modal.contentEl, this.plugin);
+        modal.open();
+      }));
   }
 
   addBangumiSyncSettings(container, compact = false, opts = {}) {

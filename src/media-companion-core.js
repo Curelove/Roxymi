@@ -2006,10 +2006,9 @@ function handleNoPlayerDetected(plugin, rt) {
     }
   } catch (_) {}
 
-  // 播放器关闭落盘断点后刷新打开的追番首屏，使「继续看第 X 集 · MM:SS」立即可见
-  if (typeof plugin.refreshOpenDashboardViews === "function") {
-    plugin.refreshOpenDashboardViews().catch(() => {});
-  }
+  // A stopped player can change the resume button and recent order, not
+  // the library itself. Preserve unrelated controls, drafts and selections.
+  plugin.refreshPlaybackInOpenDashboards?.();
 }
 
 function startAnimeCompanionService(plugin) {

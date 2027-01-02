@@ -79,7 +79,7 @@ function createCapsuleRemoteShim() {
     getDisplayNearestPoint: (point) =>
       ipcRenderer.sendSync("bm:screen-sync", { op: "getDisplayNearestPoint", point }),
     getCursorScreenPoint: () =>
-      ipcRenderer.sendSync("bm:screen-sync", { op: "getCursorScreenPoint" }) || { x: 0, y: 0 },
+      ipcRenderer.sendSync("bm:screen-sync", { op: "getCursorScreenPoint" }),
     screenToDipPoint: (point) =>
       ipcRenderer.sendSync("bm:screen-sync", { op: "screenToDipPoint", point }) || point
   };
@@ -110,7 +110,7 @@ function createCapsuleRemoteShim() {
       return ipcRenderer.sendSync("bm:capsule-sync", { op: "getPosition" }) || [0, 0];
     }
     getBounds() {
-      return ipcRenderer.sendSync("bm:capsule-sync", { op: "getBounds" }) || { x: 0, y: 0, width: 420, height: 560 };
+      return ipcRenderer.sendSync("bm:capsule-sync", { op: "getBounds" });
     }
     getNativeWindowHandle() {
       return ipcRenderer.sendSync("bm:capsule-sync", { op: "getNativeWindowHandle" });

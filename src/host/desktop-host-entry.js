@@ -883,8 +883,7 @@ class StandaloneDesktopController {
       setSamplePreviewActive(plugin, true);
     }
 
-    plugin.load();
-    await plugin.onload();
+    await plugin.load();
 
     if (isSample) {
       setSamplePreviewActive(plugin, true);
@@ -919,12 +918,7 @@ class StandaloneDesktopController {
   async _handleExternalDataChange(merged, info = {}) {
     if (!this.plugin || this.plugin.unloaded || !merged || typeof merged !== "object") return;
     const target = this.plugin.settings || (this.plugin.settings = {});
-    for (const k of Object.keys(target)) {
-      if (!Object.prototype.hasOwnProperty.call(merged, k)) {
-        delete target[k];
-      }
-    }
-    Object.assign(target, merged);
+    const playbackOnly = require("../settings-snapshot.js").applySettingsSnapshot(target, merged);
     target.bangumiSync = {...(merged.bangumiSync || {})};
     require("../bangumi-credentials.js").attach(this.plugin);
     globalThis.__BangumiPreferredEpisodeFiles =
@@ -940,6 +934,11 @@ class StandaloneDesktopController {
     }
     if (info?.hasLocalUnsavedEdits && typeof this.plugin.saveSettings === "function") {
       this.plugin.saveSettings().catch(() => {});
+    }
+    // A progress-only update must not cancel a pending note/vault refresh.
+    if (playbackOnly && !info?.conflictMerged && this.plugin.refreshPlaybackInOpenDashboards) {
+      this.plugin.refreshPlaybackInOpenDashboards();
+      return;
     }
     this._scheduleDashboardExternalRefresh(160);
     if (!info?.conflictMerged) {

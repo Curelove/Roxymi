@@ -1,14 +1,21 @@
 "use strict";
 const T=require("three");
+const {templeTone}=require("./reading-temple-tone");
+const {hairRows}=require("./reading-plaits");
 
 // In the approved F08 asset each strand is unwrapped with U around the
 // circumference and V along its length. The same material also includes
 // leather straps and collar facings. Restrict every stroke to the hair UVs.
-const coords=String.raw`
+const varyings=String.raw`
 varying vec4 lockUV;
-varying vec4 lockView;
-attribute float braidContact;
-varying float lockShade;
+varying vec4 vLockPlane;
+varying vec4 vFlow;
+varying float vBrim;
+varying vec3 vLockRest;
+`;
+const coords=varyings+String.raw`
+attribute vec4 braidContact;
+attribute vec3 strandPath;
 vec4 mapLock(vec2 uv){
  if(uv.y>.0105&&uv.y<.5075){
   float id=floor(uv.x/.165);
@@ -68,165 +75,222 @@ function brushSheet(){
  return tex
 }
 
+const archiveLight=String.raw`
+mat3 hairFrame=normalMatrix*mat3(skinMatrix);
+vFlow=vec4(hairFrame*strandPath,position.y);
+lockUV=mapLock(uv);
+vLockRest=position;
+vLockPlane=vec4(hairFrame*braidContact.xyz,braidContact.w);
+// Analytic edge of the F08 hat. The shadow and highlight remain attached
+// to the same clumps as the head and the camera move.
+float rimZ=-.009-sqrt(max(.001,.307*.307-position.x*position.x));
+float rimY=1.533+.128*(rimZ+.009)+.012*position.x;
+vBrim=position.y-rimY+.155*max(0.,position.z-rimZ);
+`;
+
 const colorPass=String.raw`
 {
- vec2 du=vec2(dFdx(lockUV.x),dFdy(lockUV.x));
- vec3 dx=dFdx(lockView.xyz),dy=dFdy(lockView.xyz);
- float side=lockUV.w;
-
+  float side=lockUV.w;
   bool plait=side<1.5;
   bool wisp=side>2.5;
   float entry=floor(.5+lockUV.z),t=clamp(lockUV.y,0.,1.);
   float offset=entry*.383+side*.169;
-  float y=lockView.w;
+  float y=vFlow.w;
+  if(side<.5&&vMapUv.x<.291&&vMapUv.y>.778&&y>1.398){
+   float wave=sin(129.*vMapUv.x+41.*(1.468-y));
+   float strand=sin(257.*vMapUv.x-23.*(1.431-y));
+   vec3 rootShade=vec3(.048,.054,.131)+vec3(.022,.03,.060)*smoothstep(.12,.65,abs(normalize(vArchiveNorm).z));
+   float line=pow(max(0.,.56*wave+.44*strand),4.);
+   rootShade*=.97+.074*wave+.036*strand;
+   rootShade+=vec3(.018,.025,.046)*line;
+   outgoingLight=mix(outgoingLight,rootShade,.72);
+  }
+  float lockShade=vLockPlane.w;
   float x=lockUV.x+offset+.024*sin(6.*t+entry*2.7)+.009*sin(12.*t-entry);
   float along=mix(t,1.-t,mod(entry,2.));
   if(plait)along=1.-abs(along*2.-1.);
   vec2 tex=vec2(x,along);
   vec2 lockDx=dFdx(tex),lockDy=dFdy(tex);
- if(side>.5){
+  if(side>.5){
   vec3 strokes=textureGrad(lockBrush,tex,lockDx,lockDy).rgb;
   vec3 N=normalize(vArchiveNorm);
-  vec3 fiber=dy*du.x-dx*du.y;
-  fiber*=inversesqrt(max(1e-28,dot(fiber,fiber)));
   vec3 H=normalize(vec3(-.26,.20,1.));
   float facing=clamp(abs(N.z),0.,1.);
-  float key=max(0.,dot(H,N));
-  float stripe=smoothstep(.55,.94,key);
-  float fold=mix(.62,1.,smoothstep(.14,.39,facing));
-  float dark=1.-smoothstep(.024,.187,diffuseColor.g);
-  float broad=1.-smoothstep(.12,.52,abs(dot(fiber,H)));
-  float thin=1.-smoothstep(.025,.16,abs(dot(fiber,H)));
+  vec3 lit=plait?normalize(vLockPlane.xyz):N;
+  float key=max(0.,dot(H,lit));
   float taper=smoothstep(.004,.093,t)*(1.-smoothstep(.905,.999,t));
-  float level=(plait?.97:wisp?.53:1.)*taper;
-  // Preserve the hand-painted roots and the existing warm/cool light split.
-  // Relax the broad cylindrical specular, keeping separation at crossings.
-  vec3 pigment=mix(outgoingLight,vec3(.175,.213,.408),.3-.12*dark);
-  pigment*=fold*(.77+.241*smoothstep(.387,.541,key)+.038*broad);
-  if(plait){
-   // Broad cel planes, a denser return under the crossover and a narrow
-   // grazing bounce. The side of each ridge is attached to its own UV.
-   float plane=smoothstep(.405,.495,key);
-   float lip=smoothstep(.764,.852,key);
-   pigment=mix(pigment,vec3(.123,.153,.337),.22);
-   pigment*=.687+.244*plane+.093*lip;
-   pigment+=vec3(.037,.042,.11)*(1.-smoothstep(.085,.42,facing))*plane;
-  }
-  if(plait){
-   float contact=smoothstep(.19,.88,lockShade);
-   pigment*=1.-contact*vec3(.48,.435,.374);
-   pigment+=vec3(.024,.036,.078)*smoothstep(.12,.19,lockShade)*(1.-smoothstep(.19,.61,lockShade))*stripe;
-  }
-  float cut=strokes.r*(.74+.26*dark);
-  pigment*=1.-.54*cut;
-  pigment+=vec3(.096,.124,.205)*strokes.g*(.55+.45*stripe);
-  // Soft pools of shade below the hat and between the upper braided roots.
-  float canopy=smoothstep(1.438,1.566,y);
-  pigment*=1.-canopy*.13;
-  // Broken reflected streaks stay attached to the clump as the head turns.
-  float ridge=(1.-smoothstep(.014,.051,abs(y-1.446+.008*sin(12.56637*x+t*4.))));
-  float sheen=(plait?(.18*broad+.56*thin):ridge)*stripe;
-  if(plait){
-   float g=dot(fiber,H)+.028*cos(x*18.+entry);
-   float silk=1.-smoothstep(.018,.065,abs(g+.048));
-   float arc=smoothstep(.62,.81,key)*silk*(1.-strokes.r);
-   pigment+=vec3(.135,.151,.228)*arc*(.33+.91*strokes.g);
-  }
-  pigment+=vec3(.092,.115,.187)*sheen*(.32+strokes.g*1.2)*(1.-strokes.r);
-  float glint=strokes.b*(.15+.85*smoothstep(.27,.84,key))*(.72+.28*broad);
-  // Two tapered accents along each upper outward curl. The silhouette is
-  // locked to the actual strand. Rotate only the light response, not the UV.
-  if(!plait&&!wisp&&mod(entry,6.)>4.5){
-   float signSide=entry<6.?1.:-1.;
-   float phi=(lockUV.x-.75)*signSide;
-   vec2 spot=vec2(phi+.019-.13*(t-.625),t-.628+.016*signSide);
-   float aa=clamp((abs(du.x)+abs(du.y))*.7,.001,.013);
-   float tip=max(0.,1.-abs(spot.y)*25.);
-   float fleck=(1.-smoothstep(.014*tip-aa,.014*tip+aa,abs(spot.x)))*smoothstep(.0,.22,tip);
-   float taperB=max(0.,1.-abs(spot.y+.005)*42.);
-   fleck+=(1.-smoothstep(.009*taperB-aa,.009*taperB+aa,abs(spot.x-.036)))*smoothstep(.0,.32,taperB);
-   glint=max(glint,fleck*smoothstep(.0,.22,tip)*(.38+.45*stripe));
-  }
-  pigment+=vec3(.39,.428,.53)*glint*(1.-.79*lockShade);
+  float level=(plait?.97:wisp?.79:1.)*taper;
+  // Anchor the broad reflection in rest space. A skinned longitudinal
+  // tangent lets the secondary glint travel smoothly over each crossing.
   float contour=1.-smoothstep(.012,.135,facing);
-  pigment=mix(pigment,vec3(.038,.048,.125),.59*contour);
-  outgoingLight=mix(outgoingLight,pigment,level);
+  float slot=mod(entry,plait?3.:wisp?5.:6.);
+  float across=clamp(lockUV.x,0.,1.);
+  float lockPhase=6.2831853*across;
+  float strand=sin(3.*lockPhase+1.4*slot+1.8*t);
+  float cutDir=sin(lockPhase+.58*slot);
+  float broadMask=smoothstep(.16,.82,key);
+  float faceMask=smoothstep(.09,.48,abs(lit.z));
+  float occlude=plait?smoothstep(.11,.85,lockShade):.0;
+  float slit=.5+.5*cos(3.14159*(8.5*t+slot*.79));
+  float sideBend=plait||wisp?0.:smoothstep(3.45,5.15,slot)*(1.-smoothstep(.33,.79,t));
+  float sweep=y-1.448-.028*sideBend+.010*cutDir+.0019*strand+.0065*cos(slot*1.32);
+  float breakUp=smoothstep(-.64,.69,sin(lockPhase*2.+slot*1.45)+.37*strand);
+  float brim=smoothstep(-.011,.011,vBrim+.0016*cutDir);
+  float strength=mix(.245,1.,broadMask)*(.62+.38*faceMask)*(1.-.78*brim);
+  float veil=(1.-smoothstep(.01,.046,abs(sweep)))*(1.-brim);
+  float fillet=(1.-smoothstep(.0013,.0075,abs(sweep+.005+.0018*strand)))*(.22+.78*breakUp);
+  float fleck=(1.-smoothstep(.0008,.0038,abs(sweep-.008-.004*cutDir)))*(1.-breakUp);
+  float turn=dot(normalize(vFlow.xyz),normalize(vec3(-.18,.165,.97)))+.052*cutDir;
+  float gleam=(1.-smoothstep(.085,.5,abs(turn)))*(.25+.75*slit);
+  float core=(1.-smoothstep(.021,.125,abs(turn+.045+.061*strand+.04*cutDir)))*gleam;
+  float lightPlane=smoothstep(.37,.56,key+.06*strand);
+  float tint=mix(.075,.65,.20*broadMask+.80*lightPlane)*(.60+.40*faceMask);
+  vec3 base=mix(vec3(.042,.04,.120),vec3(.196,.246,.516),tint);
+  base=mix(base,outgoingLight,.116);
+  base*=1.-vec3(.43,.415,.31)*brim;
+  float feather=pow(max(0.,cos(lockPhase*4.+3.1*t+slot*2.7)),13.);
+  float pin=pow(max(0.,cos(lockPhase*6.-2.3*t+slot)),26.);
+  base+=vec3(.009,.012,.025)*(feather+.75*pin)*strength;
+  base*=1.-.098*(1.-smoothstep(.0,.21,t));
+  base*=1.-.29*strokes.r;
+  float valley=smoothstep(.64,.96,cos(lockPhase*2.+.83*slot+1.7*t));
+  base*=1.-.061*valley;
+  float comb=smoothstep(-.15,.37,sin(lockPhase*3.+1.25*slot+4.*t)+.5*cos(lockPhase*8.+2.*t));
+  float trace=(1.-smoothstep(.14,.46,abs(turn)))*(.45+.55*comb);
+  base+=vec3(.017,.024,.052)*trace*strength;
+  base+=vec3(.079,.094,.136)*strokes.g;
+  float layer=plait?1.-smoothstep(0.,.15,abs(t-.198)):0.;
+  base*=1.-vec3(.21,.235,.155)*layer;
+  base*=1.-occlude*vec3(.82,.81,.68);
+  if(plait){
+   float plane=smoothstep(.58,.69,key+.04*strand);
+   base*=.785+.30*plane;
+   float fold=(1.-smoothstep(.24,.76,key+.063*strand))*(1.-occlude);
+   base+=vec3(.017,.030,.072)*fold*smoothstep(-.37,.82,cutDir);
+   base+=vec3(.006,.009,.028)*smoothstep(.14,.46,lockShade)*(1.-occlude);
+  }
+  float band=plait?.99*gleam:veil*(.66+.34*breakUp);
+  float accent=plait?1.85*core*(.075+.925*breakUp)*(.47+.53*comb):(1.13*fillet+.29*fleck);
+  float bristle=mix(.65,1.,.5+.5*strand)*(1.-strokes.r)*(.54+.46*strength);
+  float pool=band*(.22+.78*strength)*(.93-.91*occlude);
+  base+=vec3(.060,.086,.146)*pool;
+  base+=vec3(.135,.187,.287)*accent*(.29+1.52*strokes.g+.83*smoothstep(-.23,.48,cutDir))*bristle*strength*(1.-occlude);
+  base+=vec3(.32,.39,.49)*strokes.b*(.42+.58*band)*strength;
+  if(plait){
+   // A broken bounce at the lower edge of the overlap. Its length follows
+   // the face of each lock, with a quieter response in the contact shadow.
+   float edge=smoothstep(.08,.32,facing)*(1.-smoothstep(.32,.57,facing));
+   base+=vec3(.022,.042,.094)*edge*(.35+.65*breakUp)*(1.-occlude);
+  }
+  base+=vec3(.032,.045,.095)*(1.-smoothstep(.16,.36,facing))*(1.-occlude);
+  base=mix(base,vec3(.033,.031,.098),.62*contour);
+  vec3 moon=base*vec3(.78,.81,1.074)+vec3(.006,.005,.014)*(.62+contour)+vec3(.04,.026,.010)*max(-lit.x,0.);
+  base=mix(base,moon,.86*archiveDusk);
+  outgoingLight=mix(outgoingLight,base,level);
+  if(!plait&&!wisp&&slot>3.5)outgoingLight=joinTempleLight(outgoingLight,vLockRest,N,archiveDusk);
  }
 }
 `;
 
-// Each plait consists of three interleaved UV strips. Estimate occlusion
-// from neighbouring cross sections once in rest space. The resulting
-// contact shadows stay on the actual overlaps through movement and turns.
-function shadePlaits(g){
- const {position,uv}=g.attributes;
- const groups=Array.from({length:6},()=>new Map());
- const values=new Float32Array(uv.count);
- for(let i=0;i<uv.count;i++){
-  const v=uv.getY(i);
-  if(v<.0105||v>.5075)continue;
-  const group=groups[Math.floor(uv.getX(i)/.165)];
-  if(!group)continue;
-  if(!group.has(v))group.set(v,[]);
-  group.get(v).push(i)
- }
- const point=new T.Vector3();
- const strips=groups.map(group=>[...group].sort((a,b)=>a[0]-b[0]).map(([,row])=>{
-  const centre=new T.Vector3();
-  row.sort((a,b)=>uv.getX(a)-uv.getX(b));
-  for(let j=1;j<row.length;j++)centre.add(point.fromBufferAttribute(position,row[j]));
-  centre.divideScalar(Math.max(1,row.length-1));
-  let radius=0;
-  for(const i of row)radius+=centre.distanceTo(point.fromBufferAttribute(position,i))/row.length;
-  return {centre,radius,row}
+// The light follows the whole plait, the narrow cast shadow follows its
+// individual crossings. Measure each strip once in the fitted bind pose.
+function shadePlaits(g,paths){
+ const {position,normal}=g.attributes;
+ const data=new Float32Array(position.count*4);
+ const a=new T.Vector3(),b=new T.Vector3(),ray=new T.Vector3(),point=new T.Vector3();
+ const groups=paths.slice(0,6).map(rows=>rows.map(row=>{
+  const centre=new T.Vector3(),n=row.length-1;
+  for(let x=0;x<n;x++)centre.add(a.fromBufferAttribute(position,row[x]));
+  centre.divideScalar(n);
+  // Project the flattened cross-section onto the direction of the
+  // receiver. Six second moments give the width along any such ray.
+  let xx=0,xy=0,xz=0,yy=0,yz=0,zz=0,r=0;
+  for(let i=0;i<n;i++){
+   const {x,y,z}=a.fromBufferAttribute(position,row[i]).sub(centre);
+   xx+=x*x;xy+=x*y;xz+=x*z;yy+=y*y;yz+=y*z;zz+=z*z;r+=a.length()
+  }
+  return {centre,row,xx,xy,xz,yy,yz,zz,r:r/n,f:2/n}
  }));
- const normal=new T.Vector3(),ray=new T.Vector3();
- for(let id=0;id<6;id++){
-  const strip=strips[id];
-  for(let j=0;j<strip.length;j++){
-   const {row,centre}=strip[j];
-   for(const i of row){
+ const support=(k,{x,y,z})=>.3*k.r+.7*Math.sqrt(Math.max(0,k.f*(
+  k.xx*x*x+k.yy*y*y+k.zz*z*z+2*(k.xy*x*y+k.xz*x*z+k.yz*y*z))));
+ const step=T.MathUtils.smoothstep,axis=new T.Vector3(),rear=new T.Vector3();
+ for(const start of [0,3]){
+  const strips=groups.slice(start,start+3);
+  const spine=strips[0].map(({centre},j)=>centre.clone().add(strips[1][j].centre).add(strips[2][j].centre).divideScalar(3));
+  const span=spine.length>58?6:3;
+  for(const [j,c] of spine.entries()){
+   const last=spine.length-1;
+   axis.subVectors(spine[Math.min(last,j+2)],spine[Math.max(0,j-2)]).normalize();
+   rear.set(0,0,-1).projectOnPlane(axis).normalize();
+   for(const strip of strips)for(const i of strip[j].row){
     point.fromBufferAttribute(position,i);
-    normal.subVectors(point,centre).normalize();
+    a.fromBufferAttribute(normal,i);
+    b.subVectors(point,c).projectOnPlane(axis);
+    b.addScaledVector(rear,1.30*b.dot(rear)).normalize();
+    const blend=.65*step(a.dot(b),.02,.64);
     let shade=0;
-    for(let n=1;n<=2;n++){
-     const neighbour=strips[id-id%3+(id+n)%3];
-     for(let r=Math.max(0,j-3);r<=Math.min(j+3,neighbour.length-1);r++){
-      const k=neighbour[r];
+    for(const other of strips)if(other!==strip){
+     for(let r=Math.max(0,j-span);r<=Math.min(last,j+span);r++){
+      const k=other[r];
       ray.subVectors(k.centre,point);
       const d=ray.length();
-      const facing=T.MathUtils.smoothstep(ray.dot(normal)/Math.max(.0001,d),-.54,.57);
-      shade=Math.max(shade,(1-T.MathUtils.smoothstep(d-k.radius,-.001,.019))*(.45+.55*facing))
+      if(d>k.r*2+.016)continue;
+      ray.divideScalar(Math.max(d,.0001));
+      const toward=step(a.dot(ray),-.54,.57);
+      shade=Math.max(shade,(1-step(d-support(k,ray),-.001,.014))*(.45+.55*toward))
      }
     }
-    values[i]=shade
+    a.lerp(b,blend).normalize().toArray(data,i*4);
+    data[i*4+3]=shade
    }
   }
  }
- g.setAttribute("braidContact",new T.BufferAttribute(values,1))
+ g.setAttribute("braidContact",new T.BufferAttribute(data,4))
 }
 
+function strandFlow(g,paths){
+ const {position}=g.attributes,flow=new Float32Array(position.count*3);
+ const delta=new T.Vector3(),a=new T.Vector3(),b=new T.Vector3();
+ for(const rows of paths){
+  const radius=rows.length>58?2:1;
+  for(let j=0;j<rows.length;j++){
+   for(const [x,i] of rows[j].entries()){
+    delta.set(0,0,0);
+    for(let k=1;k<=2;k++){
+     a.fromBufferAttribute(position,rows[Math.min(rows.length-1,j+k*radius)][x]);
+     b.fromBufferAttribute(position,rows[Math.max(0,j-k*radius)][x]);
+     delta.addScaledVector(a.sub(b).normalize(),k===1?.65:.35)
+    }
+    delta.normalize().toArray(flow,i*3)
+   }
+  }
+ }
+ g.setAttribute("strandPath",new T.BufferAttribute(flow,3))
+}
 function installHair(character){
  const mesh=character?.getObjectByName("Atlas_Weave");
- if(!mesh?.material?.map||!mesh.geometry?.attributes.uv)return ()=>{};
+ if(!mesh?.isSkinnedMesh||!mesh.material?.map||!mesh.geometry?.attributes.uv)return ()=>{};
+ const paths=hairRows(mesh.geometry);
+ if(paths.some((rows,id)=>rows.length<2||(id<6&&rows.length!==paths[0].length)||
+   rows.some(r=>r.length<2||r.length!==rows[0].length)))return ()=>{};
  const mat=mesh.material,compile=mat.onBeforeCompile,key=mat.customProgramCacheKey;
  const brush=brushSheet();
- shadePlaits(mesh.geometry);
- mat.customProgramCacheKey=()=>key.call(mat)+"-woven-v15";
+ strandFlow(mesh.geometry,paths);shadePlaits(mesh.geometry,paths);
+ mat.customProgramCacheKey=()=>key.call(mat)+"-woven-v23";
  mat.onBeforeCompile=function(s,gl){
   compile.call(this,s,gl);
   const pos="#include <project_vertex>",out="#include <opaque_fragment>";
   if(!s.vertexShader.includes(pos)||!s.fragmentShader.includes(out))throw Error("Missing Three shader hooks for woven hair");
   s.uniforms.lockBrush={value:brush};
-  s.vertexShader=coords+s.vertexShader.replace(pos,pos+"\nlockUV=mapLock(uv);lockShade=braidContact;lockView=vec4(mvPosition.xyz,position.y);");
-  s.fragmentShader="uniform sampler2D lockBrush;varying float lockShade;varying vec4 lockUV;varying vec4 lockView;\n"+s.fragmentShader.replace(out,colorPass+out)
+  s.vertexShader=coords+s.vertexShader.replace(pos,pos+archiveLight);
+  s.fragmentShader=varyings+templeTone+"uniform sampler2D lockBrush;\n"+s.fragmentShader.replace(out,colorPass+out)
  };
  mat.needsUpdate=true;
  let done=false;
  return ()=>{
   if(done)return;done=true;
   mat.onBeforeCompile=compile;mat.customProgramCacheKey=key;mat.needsUpdate=true;
-  mesh.geometry.deleteAttribute("braidContact");brush.dispose()
+  mesh.geometry.deleteAttribute("braidContact");mesh.geometry.deleteAttribute("strandPath");brush.dispose()
  }
 }
 module.exports={installHair};

@@ -50,6 +50,7 @@ const WIN_W = 476;
 // 物理杜绝 Windows 11 Electron 35 失焦或置顶重绘时在窗口顶边漏出 22px 淡蓝/白色标题横条。
 const CAPSULE_TOP_GUARD_PX = 40;
 const WIN_H = 608 + CAPSULE_TOP_GUARD_PX;
+const CAPSULE_LEAVE_GRACE_MS = 270;
 const PROCESS_POLL_MS = 4600;
 
 const DEFAULT_GAME_CAPSULE_SETTINGS = {
@@ -952,6 +953,7 @@ function getRuntime(plugin) {
       expanded: false,
       pinned: false,
       focusOwnedNow: false,
+      pendingBlur: null,
       dragging: false,
       userDraggedThisSession: false,
       hoverAwake: false,
@@ -1956,7 +1958,7 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
     position: absolute;
     top: 48px;
     bottom: 14px;
-    width: calc(100% - 22px);
+    width: calc(100% - max(22px, var(--cap-edge-gap) + 8px));
     display: flex;
     flex-direction: column;
     border-radius: 16px;
@@ -3254,6 +3256,8 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
     handleEl.addEventListener("lostpointercapture", (ev) => finish(ev, false));
   }
   window.addEventListener("blur", () => {
+    // 只交还键盘。宿主会核对原生窗口焦点及指针位置，再决定是否收起。
+    focusOwned = false;
     if (typeof activeDragCancel === "function") activeDragCancel();
   });
 
@@ -3298,13 +3302,6 @@ const CAPSULE_WINDOW_HTML = String.raw`<!DOCTYPE html>
       requestKeyboardFocus(false);
     }
   }, true);
-
-  window.addEventListener("blur", () => {
-    focusOwned = false;
-    if (state && state.runtime && state.runtime.expanded && !state.runtime.pinned) {
-      send("set-expanded", { expanded: false });
-    }
-  });
 
   function isEditableElement(el) {
     if (!el) return false;
@@ -4812,6 +4809,25 @@ function schedulePostLaunchWindowChecks(plugin, game) {
   }
 }
 
+// 全屏播放器、通知和输入法都可能暂时取得焦点。只在失焦且连续离开后
+// 收起，绝不靠失焦本身判断用户已离开。复用原有轮询，不另设延时回调。
+function shouldCollapseAfterBlur(rt, hitCard, now) {
+  const pending = rt.pendingBlur;
+  if (!pending) return false;
+  if (!rt.expanded || rt.pinned || rt.focusOwnedNow || rt.dragging || rt.snapAnimTimer) {
+    rt.pendingBlur = null;
+    return false;
+  }
+  // 读取屏幕失败、阻塞或短暂越界都不能算连续离开。
+  if (hitCard || now - pending.lastSample >= CAPSULE_LEAVE_GRACE_MS || now < pending.lastSample) {
+    pending.outsideSince = null;
+  }
+  pending.lastSample = now;
+  if (hitCard) return false;
+  if (pending.outsideSince === null) pending.outsideSince = now;
+  return now - pending.outsideSince >= CAPSULE_LEAVE_GRACE_MS;
+}
+
 function startOverlayWatchers(plugin) {
   const rt = getRuntime(plugin);
   if (rt.cursorTimer) return;
@@ -4845,25 +4861,31 @@ function startOverlayWatchers(plugin) {
     }
 
     const remote = getElectronRemote();
-    if (!remote) return;
     let cur = null;
     let wb = null;
     try {
-      cur = remote.screen.getCursorScreenPoint();
+      cur = remote?.screen.getCursorScreenPoint();
       wb = rt.win.getBounds();
-    } catch (_) {
+    } catch (_) {}
+    if (![cur?.x, cur?.y, wb?.x, wb?.y, wb?.width, wb?.height].every(Number.isFinite) ||
+        wb.width <= 0 || wb.height <= CAPSULE_TOP_GUARD_PX) {
+      if (rt.pendingBlur) rt.pendingBlur.outsideSince = null;
       return;
     }
-    if (!cur || !wb) return;
 
     const cfg = ensureGameCapsuleSettings(plugin);
     if (rt.expanded) {
+      // getCursorScreenPoint 和 getBounds 同为 DIP，跨屏、负坐标时不再乘缩放比。
       const hitCard =
         cur.x >= wb.x + 4 &&
         cur.x <= wb.x + wb.width - 4 &&
         cur.y >= wb.y + CAPSULE_TOP_GUARD_PX + 4 &&
         cur.y <= wb.y + wb.height - 8;
       setHostMousePassThrough(rt, !hitCard);
+      if (shouldCollapseAfterBlur(rt, hitCard, now)) {
+        recordCapsuleDiagEvent(plugin, "collapse-after-leave");
+        handleCapsuleIpcMessage(plugin, { type: "set-expanded", expanded: false });
+      }
       return;
     }
 
@@ -4890,7 +4912,7 @@ function startOverlayWatchers(plugin) {
     setHostMousePassThrough(rt, !near);
     if (rt.hoverAwake !== near) {
       rt.hoverAwake = near;
-      syncCapsuleWindowShape(plugin, { bounds: wb, immediate: near });
+        syncCapsuleWindowShape(plugin, { bounds: wb, immediate: near && !rt.shapeShrinkTimer });
       try {
         rt.win.webContents.send("bm-host-hover", { awake: near });
       } catch (_) {}
@@ -4902,6 +4924,7 @@ function startOverlayWatchers(plugin) {
 
 function stopOverlayWatchers(rt) {
   if (!rt) return;
+  rt.pendingBlur = null;
   if (rt.cursorTimer) {
     clearInterval(rt.cursorTimer);
     rt.cursorTimer = null;
@@ -4980,11 +5003,14 @@ function handleCapsuleIpcMessage(plugin, msg) {
   if (msg.type === "set-focusable") {
     if (rt.win && !rt.win.isDestroyed()) {
       const want = Boolean(msg.focusable);
+      if (want && (!rt.expanded || rt.retiring || rt.concealed)) return;
       rt.focusOwnedNow = want;
       if (want) {
+        rt.pendingBlur = null;
+        const win = rt.win;
         (async () => {
           await applyTempTaskbarAutoHideIfPermitted(plugin);
-          if (!rt.win || rt.win.isDestroyed()) return;
+          if (rt.win !== win || win.isDestroyed() || !rt.expanded || !rt.focusOwnedNow || rt.retiring) return;
           try {
             rt.win.setFocusable(true);
             reassertCapsuleTopmost(rt);
@@ -5006,6 +5032,7 @@ function handleCapsuleIpcMessage(plugin, msg) {
   }
 
   if (msg.type === "set-expanded") {
+    rt.pendingBlur = null;
     rt.dragging = false;
     rt.expanded = Boolean(msg.expanded);
     syncCapsuleWindowShape(plugin, { immediate: rt.expanded });
@@ -5056,6 +5083,7 @@ function handleCapsuleIpcMessage(plugin, msg) {
   }
 
   if (msg.type === "anime-space-resume-collapse") {
+    rt.pendingBlur = null;
     rt.dragging = false;
     rt.expanded = false;
     rt.focusOwnedNow = false;
@@ -5101,6 +5129,7 @@ function handleCapsuleIpcMessage(plugin, msg) {
 
   if (msg.type === "anime-open-note-from-prompt") {
     clearCompletionPromptState(plugin, rt, false);
+    rt.pendingBlur = null;
     rt.expanded = true;
     setHostMousePassThrough(rt, false);
     reassertCapsuleTopmost(rt);
@@ -5460,6 +5489,7 @@ function handleCapsuleIpcMessage(plugin, msg) {
   }
 
   if (msg.type === "set-pinned") {
+    rt.pendingBlur = null;
     rt.pinned = Boolean(msg.pinned);
     broadcastToCapsuleWindow(plugin);
     return;
@@ -5541,6 +5571,7 @@ function handleCapsuleIpcMessage(plugin, msg) {
   }
 
   if (msg.type === "drag-start") {
+    rt.pendingBlur = null;
     if (!rt.win || rt.win.isDestroyed()) return;
     if (rt.snapAnimTimer) {
       clearInterval(rt.snapAnimTimer);
@@ -5559,6 +5590,7 @@ function handleCapsuleIpcMessage(plugin, msg) {
     if (!rt.win || rt.win.isDestroyed() || !rt.dragBaseCursor || !rt.dragBaseWinPos) return;
     rt.lastDragMoveAtMs = Date.now();
     const cur = remote.screen.getCursorScreenPoint();
+    if (!cur) return;
     const nx = rt.dragBaseWinPos[0] + (cur.x - rt.dragBaseCursor.x);
     const ny = rt.dragBaseWinPos[1] + (cur.y - rt.dragBaseCursor.y);
     try {
@@ -5569,14 +5601,17 @@ function handleCapsuleIpcMessage(plugin, msg) {
 
   if (msg.type === "drag-end") {
     rt.dragging = false;
-    rt.userDraggedThisSession = true;
     if (!rt.win || rt.win.isDestroyed()) return;
     const cur = remote.screen.getCursorScreenPoint();
-    const disp = remote.screen.getDisplayNearestPoint(cur);
-    const b = disp.bounds;
-    const [, curWinY] = rt.win.getPosition();
+    const disp = cur && remote.screen.getDisplayNearestPoint(cur);
     const winBounds = rt.win.getBounds();
-    const midY = curWinY + CAPSULE_TOP_GUARD_PX + (winBounds.height - CAPSULE_TOP_GUARD_PX) / 2;
+    if (!disp || !winBounds) {
+      syncCapsuleWindowShape(plugin, { immediate: true });
+      return;
+    }
+    rt.userDraggedThisSession = true;
+    const b = disp.bounds;
+    const midY = winBounds.y + CAPSULE_TOP_GUARD_PX + (winBounds.height - CAPSULE_TOP_GUARD_PX) / 2;
 
     cfg.dockDisplayId = disp.id;
     cfg.dockSide = cur.x < b.x + b.width / 2 ? "left" : "right";
@@ -5835,6 +5870,7 @@ function getCapsuleDiagnosticsSnapshot(plugin) {
     hoverAwake: Boolean(rt?.hoverAwake),
     greetingActive: Boolean(rt?.greetingActive),
     focusOwnedNow: Boolean(rt?.focusOwnedNow),
+    pendingBlur: Boolean(rt?.pendingBlur),
     hostPassThrough: Boolean(rt?.hostPassThrough),
     hasCompletionPrompt: Boolean(rt?.completionPrompt),
     completionFlashText: String(rt?.completionFlashText || ""),
@@ -6094,6 +6130,7 @@ function ensureCapsuleWindowMounted(plugin, opts = {}) {
     rt.retireTimer = null;
   }
   rt.retiring = false;
+  rt.pendingBlur = null;
   rt.concealed = Boolean(opts.concealed);
   if (opts.mode === "anime" || opts.mode === "game") {
     rt.mode = opts.mode;
@@ -6187,15 +6224,24 @@ function ensureCapsuleWindowMounted(plugin, opts = {}) {
       win.on("page-title-updated", (e) => {
         if (e && typeof e.preventDefault === "function") e.preventDefault();
       });
+      win.on("focus", () => {
+        if (rt.win !== win || win.isDestroyed() || !rt.expanded || rt.retiring) return;
+        rt.pendingBlur = null;
+        rt.focusOwnedNow = true;
+      });
       win.on("blur", () => {
+        if (rt.win !== win || win.isDestroyed()) return;
+        rt.focusOwnedNow = false;
+        rt.pendingBlur = rt.expanded && !rt.retiring && !rt.concealed && !rt.pinned && !rt.dragging && !rt.snapAnimTimer
+          ? { outsideSince: null, lastSample: Date.now() }
+          : null;
         if (rt.dragging && Date.now() - (Number(rt.lastDragMoveAtMs) || 0) > 250) {
           rt.dragging = false;
         }
         recordCapsuleDiagEvent(plugin, "win-blur", { expanded: Boolean(rt.expanded), dragging: Boolean(rt.dragging) });
-        if (!win.isDestroyed()) {
-          syncCapsuleWindowShape(plugin, { immediate: true });
-          sanitizeCapsuleWin32Style(win, plugin, { reason: "blur" });
-        }
+        // 显式收起也会产生 blur，保留已经排定的裁剪，避免提前切掉仍在滑出的面板。
+        if (!rt.shapeShrinkTimer) syncCapsuleWindowShape(plugin, { immediate: true });
+        sanitizeCapsuleWin32Style(win, plugin, { reason: "blur" });
       });
       win.on("show", () => {
         recordCapsuleDiagEvent(plugin, "win-show", { expanded: Boolean(rt.expanded) });
@@ -6780,6 +6826,7 @@ function expandActiveCapsuleForGame(plugin, game) {
   const rt = plugin ? plugin._bmGameCapsuleRuntime : null;
   if (!rt || !rt.win || rt.win.isDestroyed() || rt.retiring) return false;
   if (game && game.id) rt.activeGameId = game.id;
+  rt.pendingBlur = null;
   rt.expanded = true;
   setHostMousePassThrough(rt, false);
   reassertCapsuleTopmost(rt);

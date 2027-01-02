@@ -5,7 +5,8 @@
 module.exports = String.raw`
 /* ====================== 网格 ====================== */
 .bm7-stage{container-type:inline-size;container-name:bm7stage;width:100%;min-width:0;overflow-x:clip;margin:0 0 18px;display:flex;flex-direction:column;gap:14px;}
-.bm7-stage-grid{display:grid;gap:14px;grid-template-columns:minmax(0,1fr);
+.bm7-schedule-leave{position:absolute;left:0;z-index:8;pointer-events:none;overflow-anchor:none;}
+.bm7-stage-grid{position:relative;display:grid;gap:14px;grid-template-columns:minmax(0,1fr);
   grid-template-areas:"hero" "roxy" "pick" "side" "rhythm" "lists";}
 .bm7-area-hero{grid-area:hero;min-width:0;padding-top:20px;}
 .bm7-area-roxy{grid-area:roxy;min-width:0;}

@@ -53,6 +53,26 @@ function bindGaze(root){
  function restore(){
   for(const {b,p,q} of eyes){b.position.copy(p);b.quaternion.copy(q)}
  }
- return {aim,restore,eyes}
+ // In F08 the painted pupil centres are about 4 cm above the empty eye
+ // locators. Use the same neutral midpoint as the floating book, transformed
+ // by the final head pose. Spinning the camera must not change this vector.
+ const inverse=new T.Matrix4(),pupil=new T.Vector3(0,1.514,.0902),ray=new T.Vector3();
+ const bearing={x:0,y:0,near:0,weight:0};
+ function project(point){
+  sk.bones[head].updateWorldMatrix(true,false);
+  inverse.multiplyMatrices(sk.bones[head].matrixWorld,sk.boneInverses[head]).invert();
+  ray.copy(point).applyMatrix4(inverse).sub(pupil);
+  const d=ray.length();
+  if(!(d>.001)||!Number.isFinite(d))return null;
+  // The iris occupies much of the painted socket. Compress the outer
+  // angles, rather than pinning one pupil to the inner canthus. Fade out
+  // for targets behind the face and reduce convergence on distant ones.
+  bearing.x=Math.tanh(4.1*Math.atan2(ray.x,ray.z));
+  bearing.y=clamp(1.11*Math.tanh(4.25*Math.atan2(-ray.y,Math.hypot(ray.x,ray.z))),-.54,1.07);
+  bearing.near=1-smoothstep(d,.27,1.07);
+  bearing.weight=smoothstep(ray.z/d,.03,.42);
+  return bearing
+ }
+ return {aim,restore,eyes,project}
 }
 module.exports={bindGaze};

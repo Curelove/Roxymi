@@ -120,6 +120,10 @@ function createReveal(host){
   if(t>1.09){flare.material.color.setHex(0x53edff);reset()}
  }
  return {start,frame,get active(){return !!job},cancel(){if(job&&!job.ended){if(!job.began)reset();else job.cancel=0}},
+  settle(){
+   if(job&&!job.ended&&job.cancel==null){job.ended=true;job.apply()}
+   reset()
+  },
   dispose(){reset();original?.dispose()}}
 }
 module.exports={createReveal,dominant};

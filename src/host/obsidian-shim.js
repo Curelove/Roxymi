@@ -435,10 +435,11 @@ class Component {
   load() {
     if (this._loaded) return;
     this._loaded = true;
-    this.onload();
+    const ready = this.onload();
     for (const c of this._children) {
       if (c && typeof c.load === "function") c.load();
     }
+    return ready;
   }
 
   unload() {
@@ -540,12 +541,7 @@ class Plugin extends Component {
         !Array.isArray(data) &&
         saved !== data
       ) {
-        for (const key of Object.keys(data)) {
-          if (!Object.prototype.hasOwnProperty.call(saved, key)) {
-            delete data[key];
-          }
-        }
-        Object.assign(data, saved);
+        require("../settings-snapshot.js").applySettingsSnapshot(data, saved);
       }
       return saved;
     }

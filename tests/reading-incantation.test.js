@@ -78,10 +78,11 @@ test("strong dual grip, cold open, release and nape UV seams",{skip:!fs.existsSy
  const {refineLocks}=require('../src/reading-locks.js');
  assert.equal(refineLocks(c),true);assert.equal(refineLocks(c),false);
  const {position,skinIndex,skinWeight,normal,uv}=g.attributes;
- assert.equal(position.count,old.count+12*(27*17-14*9));
+ assert.equal(position.count,old.count+12*(27*17-14*9)+24*8);
  const seams=new Map();
  for(let i=0;i<position.count;i++){
   const y=uv.getY(i);
+  if(y>.7485&&y<.7675)continue; // split end caps checked in reading-seams.test.js
   if(y<.5445||y>.7435){
    for(let k=0;k<3;k++)assert.equal(position.array[3*i+k],old.array[3*i+k]);
    continue

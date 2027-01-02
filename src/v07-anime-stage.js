@@ -46,6 +46,7 @@ const { renderLiveRooms } = require("./v07-live-rooms.js");
 const { renderLists, menuItem } = require("./v07-lists.js");
 const {
   inkPageSwap,
+  withPreservedScroll,
   paperSlipSwap,
   scrollUnrollMorph,
   createPageJumpLink,
@@ -977,14 +978,13 @@ function renderAnimeStage(host, ctx) {
     }
   ];
 
+  const sortWatching = list => typeof ctx.sortContinueWatching === "function"
+    ? ctx.sortContinueWatching(list, events)
+    : continueWatchingSort.sortContinueWatchingItems(list, { events });
+
   const recomputePools = (preserveHeroKey = true) => {
     realActivityMap = continueWatchingSort.buildRealActivityEventMap(events);
-
-    const watchingRaw = items.filter((it) => it.state === "在看");
-    watchingPool =
-      typeof ctx.sortContinueWatching === "function"
-        ? ctx.sortContinueWatching(watchingRaw, events)
-        : continueWatchingSort.sortContinueWatchingItems(watchingRaw, { events });
+    watchingPool = sortWatching(items.filter((it) => it.state === "在看"));
 
     downloadedPool = items
       .filter((it) => {
@@ -1208,6 +1208,71 @@ function renderAnimeStage(host, ctx) {
   /* ---------------- 1. 焦点舞台：继续看 · 刚下载 · 当季番 ---------------- */
   const heroArea = h("section.bm7-area-hero");
   grid.appendChild(heroArea);
+
+  // 节目单会从两列切换到整行，顶边也会移动。换页副本不能再嵌进新卡片，
+  // 否则旧卡的玻璃背景会被整张节目单拉伸，反向则会压窄日历。
+  let scheduleSwap = null;
+  const swapSchedule = (render, dir, interrupted) => {
+    const previous = heroArea.firstElementChild;
+    const box = getComputedStyle(heroArea);
+    // 留下当前卡片原本的排版宽度和上方封面余量，避免把屏幕缩放算入两次。
+    const width = box.width;
+    const top = box.paddingTop;
+    const followers = Array.from(grid.children)
+      .filter((node) => node !== heroArea && node.offsetHeight)
+      .map((node) => [node, node.offsetTop]);
+    const canLeave = previous && !interrupted && !previous.querySelector(".bm8-swap-stage");
+    withPreservedScroll(heroArea, render);
+    if (!heroArea.isConnected || !heroArea.animate) return;
+
+    // 直接复用刚离开舞台的节点，无需复制整周番表。退场层不参与网格或键盘导航。
+    const layer = canLeave && h("div.bm7-schedule-leave", {
+      attr: { "aria-hidden": "true", inert: "" }, style: { width, top }
+    });
+    const motions = [];
+    if (layer) {
+      layer.appendChild(previous);
+      grid.appendChild(layer);
+      const out = layer.animate([
+        { opacity: 1, transform: "none" },
+        { opacity: 0, transform: `translateX(${-10 * dir}px)` }
+      ], { duration: 118, easing: "cubic-bezier(.4,0,.85,1)", fill: "forwards" });
+      out.onfinish = () => layer.remove();
+      motions.push(out);
+    }
+    // 动画挂在固定宿主上，即使缓存结果在下一帧替换了节目单也不会打断入场。
+    const timing = { duration: 210, delay: layer ? 92 : 0, easing: "cubic-bezier(.2,.8,.24,1)", fill: "backwards" };
+    const enter = heroArea.animate([
+      { opacity: 0, transform: `translateX(${12 * dir}px)` },
+      { opacity: 1, transform: "none" }
+    ], timing);
+    motions.push(enter);
+    // 旁栏及下方卡片也会换行。大幅位移只在不可见时切换坐标，避免整列飞过节目单。
+    for (const [node, topBefore] of followers) {
+      const delta = topBefore - node.offsetTop;
+      if (!delta) continue;
+      const from = { opacity: 0, transform: `translateY(${8 * dir}px)` };
+      const to = { opacity: 1, transform: "none" };
+      if (layer && Math.abs(delta) > 72) {
+        motions.push(node.animate([
+          { opacity: 1, transform: `translateY(${delta}px)` },
+          { opacity: 0, transform: `translateY(${delta - 6 * dir}px)`, offset: .34 },
+          { ...from, offset: .34, easing: timing.easing },
+          to
+        ], { duration: timing.delay + timing.duration }));
+      } else {
+        motions.push(node.animate([layer ? { transform: `translateY(${delta}px)` } : from, to], timing));
+      }
+    }
+    const finish = () => {
+      if (scheduleSwap !== finish) return;
+      scheduleSwap = null;
+      if (layer) layer.remove();
+      for (const motion of motions) motion.cancel();
+    };
+    scheduleSwap = finish;
+    enter.onfinish = enter.oncancel = finish;
+  };
 
   let applyItemMutation = () => {};
 
@@ -2046,6 +2111,57 @@ function renderAnimeStage(host, ctx) {
     if (themeRoot._bm8GlowMotion) themeRoot._bm8GlowMotion.refresh();
   };
 
+  const activityBadge = lastActInfo =>
+    lastActInfo.ts > 0
+      ? lastActInfo.kind === "record_date"
+        ? h(
+            "span",
+            { attr: { title: "尚无近期观看或改档记录，显示笔记收录日期" } },
+            [icon("clock", 13), `收录于 ${formatShortDate(toDate(lastActInfo.ts))}`]
+          )
+        : lastActInfo.dateOnly
+        ? h(
+            "span",
+            { attr: { title: `最近手札日期：${formatShortDate(toDate(lastActInfo.ts))}` } },
+            [icon("clock", 13), `上次更新 ${formatShortDate(toDate(lastActInfo.ts))}`]
+          )
+        : h("span", [
+            icon("clock", 13),
+            liveRelativeTimeEl(lastActInfo.ts, {
+              prefix: "上次更新 ",
+              titlePrefix: "上次播放或改档："
+            })
+          ])
+      : null;
+
+  // Keep the selected show and the input node itself while a player opens,
+  // stops or writes a breakpoint. Repainting the hero discards unsent text.
+  let updatePlaybackControls = null;
+  const refreshPlayback = () => {
+    const next = sortWatching(watchingPool);
+    if (next.some((item, index) => item !== watchingPool[index])) {
+      const current = watchingPool[spotByScene.watching];
+      watchingPool = sceneDefs[0].pool = next;
+      const index = spotByScene.watching = Math.max(0, next.indexOf(current));
+      const hero = heroArea.querySelector(':scope > .bm7-hero[data-hero-scene="watching"]');
+      if (activeScene === "watching" && hero && hero.dataset.heroKey === getKey(current)) {
+        const rail = hero.querySelector(":scope > nav.bm7-hero-rail");
+        if (rail) {
+          const focused = rail.ownerDocument.activeElement;
+          const hadFocus = rail.contains(focused);
+          const x = rail.scrollLeft;
+          buildOrUpdateRail(rail, sceneDefs[0], next, index);
+          rail.scrollLeft = x;
+          if (hadFocus && focused.isConnected) focused.focus({preventScroll: true});
+        }
+        const count = hero.querySelector(".bm7-hero-head-right .bm7-kicker-dim");
+        if (count) count.textContent = `第 ${index + 1} / ${next.length} 部`;
+      }
+    }
+    updatePlaybackControls?.();
+    lensCtrl?.refreshPlayback?.();
+  };
+
   const paintHero = (rawOpts) => {
     const opts =
       typeof rawOpts === "boolean"
@@ -2055,6 +2171,7 @@ function renderAnimeStage(host, ctx) {
         : rawOpts || {};
 
     const renderHeroDom = (allowInPlace) => {
+      updatePlaybackControls = null;
       if (activeScene === "schedule") {
         renderScheduleHero();
         return;
@@ -2208,7 +2325,8 @@ function renderAnimeStage(host, ctx) {
       const pScore = myScore(item);
       const reviewsList = Array.isArray(item.reviews) ? item.reviews : [];
       const lastReview = reviewsList.length ? reviewsList[reviewsList.length - 1] : null;
-      const lastActInfo = getItemActivityInfo(item);
+      let lastActInfo = getItemActivityInfo(item);
+      let badge = activityBadge(lastActInfo);
 
       // 100% 诚实按钮标签（最多 2 个直露文字按钮，严禁将 Bangumi 条目页标为“去网页看第 X 集”）
       const buildMarkNextBtn = (isPrimary) =>
@@ -2251,8 +2369,14 @@ function renderAnimeStage(host, ctx) {
           }
         });
 
-      const resumeInfo =
-        info.next && typeof ctx.getResumeInfo === "function" ? ctx.getResumeInfo(item, info.next) : null;
+      const currentResume = () => info.next && info.hasLocalNext ? ctx.getResumeInfo?.(item, info.next) : null;
+      let resumeInfo = currentResume();
+      const playLabel = () => resumeInfo?.formattedTime
+        ? `继续看第 ${info.next} 集 · ${resumeInfo.formattedTime}`
+        : `播放第 ${info.next} 集`;
+      const playTitle = () => resumeInfo?.formattedTime
+        ? `从上次观看断点 ${resumeInfo.formattedTime} 继续播放（在「⋯」菜单可选择从头播放）`
+        : `使用本地播放器播放第 ${info.next} 集`;
 
       let primaryBtn = null;
       let secondaryBtn = null;
@@ -2264,26 +2388,20 @@ function renderAnimeStage(host, ctx) {
           : null;
 
       if (info.next && info.hasLocalNext && actions.play) {
-        const hasResume = Boolean(resumeInfo && resumeInfo.formattedTime);
         primaryBtn = button(
-          hasResume ? `继续看第 ${info.next} 集 · ${resumeInfo.formattedTime}` : `播放第 ${info.next} 集`,
+          playLabel(),
           {
             icon: "play",
             variant: "primary",
-            title: hasResume
-              ? `从上次观看断点 ${resumeInfo.formattedTime} 继续播放（在「⋯」菜单可选择从头播放）`
-              : `使用本地播放器播放第 ${info.next} 集`,
+            title: playTitle(),
             onClick: async () => {
               const res = await actions.play(
                 item,
                 local,
                 info.next,
-                hasResume ? { timestamp: resumeInfo.formattedTime, sourceRoot: themeRoot } : { sourceRoot: themeRoot }
+                resumeInfo?.formattedTime ? { timestamp: resumeInfo.formattedTime, sourceRoot: themeRoot } : { sourceRoot: themeRoot }
               );
-              if (res && res.ok) {
-                recomputePools(true);
-                renderHero();
-              }
+              if (res?.ok) refreshPlayback();
             }
           }
         );
@@ -2306,10 +2424,7 @@ function renderAnimeStage(host, ctx) {
               triggerBtn: e.currentTarget,
               sourceRoot: themeRoot
             });
-            if (res && res.ok) {
-              recomputePools(true);
-              renderHero();
-            }
+            if (res?.ok) refreshPlayback();
           }
         });
         onlineSwitchBtnRef = h(
@@ -2619,27 +2734,7 @@ function renderAnimeStage(host, ctx) {
                 })
               ])
             : null,
-          lastActInfo.ts > 0
-            ? lastActInfo.kind === "record_date"
-              ? h(
-                  "span",
-                  { attr: { title: "尚无近期观看或改档记录，显示笔记收录日期" } },
-                  [icon("clock", 13), `收录于 ${formatShortDate(toDate(lastActInfo.ts))}`]
-                )
-              : lastActInfo.dateOnly
-              ? h(
-                  "span",
-                  { attr: { title: `最近手札日期：${formatShortDate(toDate(lastActInfo.ts))}` } },
-                  [icon("clock", 13), `上次更新 ${formatShortDate(toDate(lastActInfo.ts))}`]
-                )
-              : h("span", [
-                  icon("clock", 13),
-                  liveRelativeTimeEl(lastActInfo.ts, {
-                    prefix: "上次更新 ",
-                    titlePrefix: "上次播放或改档："
-                  })
-                ])
-            : null,
+          badge,
           lastReview && (lastReview.text || lastReview.content)
             ? h("span.bm7-hero-quote", {
                 text: `「${String(lastReview.text || lastReview.content).replace(/\s+/g, " ").trim().slice(0, 52)}」`,
@@ -2648,6 +2743,27 @@ function renderAnimeStage(host, ctx) {
             : null
         ])
       ]);
+
+      updatePlaybackControls = () => {
+        if (!heroArea.contains(infoCol)) return;
+        if (info.hasLocalNext && info.next && actions.play) {
+          resumeInfo = currentResume();
+          const label = primaryBtn.querySelector(":scope > span");
+          if (label && label.textContent !== playLabel()) label.textContent = playLabel();
+          primaryBtn.title = playTitle();
+        }
+        const now = getItemActivityInfo(item);
+        if (now.ts === lastActInfo.ts && now.kind === lastActInfo.kind && now.dateOnly === lastActInfo.dateOnly) return;
+        const next = activityBadge(now);
+        if (badge && next) badge.replaceWith(next);
+        else if (badge) badge.remove();
+        else if (next) {
+          const footer = infoCol.querySelector(".bm7-hero-foot");
+          footer.insertBefore(next, footer.querySelector(".bm7-hero-quote"));
+        }
+        lastActInfo = now;
+        badge = next;
+      };
 
       // 原地零闪烁快速更新路径（同场景同番剧推进集数/撤回/打分/记一句时，不销毁封面、背景图与氛围色）
       const existingHero = heroArea.querySelector(":scope > .bm7-hero:not(.is-empty)");
@@ -2722,7 +2838,14 @@ function renderAnimeStage(host, ctx) {
       if (themeRoot._bm8GlowMotion && typeof themeRoot._bm8GlowMotion.refresh === "function") themeRoot._bm8GlowMotion.refresh();
     };
 
-    if (opts.transition === "ink" && motionEnabled(host)) {
+    const switching = opts.transition === "ink";
+    const tier = motionTier(host);
+    const interrupted = Boolean(scheduleSwap);
+    if (scheduleSwap && (switching || tier === "off")) scheduleSwap();
+    const changingLayout = grid.classList.contains("is-schedule-active") !== (activeScene === "schedule");
+    if (switching && changingLayout && tier === "full") {
+      swapSchedule(() => renderHeroDom(false), opts.dir || 1, interrupted);
+    } else if (switching && tier !== "off") {
       inkPageSwap(heroArea, () => renderHeroDom(false), { dir: opts.dir || 1 });
     } else {
       renderHeroDom(Boolean(opts.inPlace));
@@ -3207,6 +3330,7 @@ function renderAnimeStage(host, ctx) {
       themeRoot._bm8GlowMotion?.refresh?.();
     },
     applyItemMutation,
+    refreshPlayback,
     openInsights: (tab) => openAnimeInsightsDrawer(themeRoot, ctx, tab),
     switchScene: (nextVal) => {
       if (!sceneDefs.some((s) => s.value === nextVal)) return;

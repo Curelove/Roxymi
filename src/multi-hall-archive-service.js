@@ -7,6 +7,7 @@ const v07Core = require("./v07-core.js");
 const { normalizeAppearance } = require("./v07-themes.js");
 const { paperSlipSwap, withPreservedScroll } = require("./v08-motion-and-lens.js");
 const { renderGallerySanctuary } = require("./v08-gallery-sanctuary.js");
+const galleryPicks = require("./gallery-picks.js");
 const {
   tryRequireNode,
   isMobileEnv,
@@ -1318,7 +1319,7 @@ async function deleteGalleryIllustration(plugin, illust) {
   return { deletedFile, removedRecordCount };
 }
 
-function collectAllGalleryIllustrations(plugin) {
+function collectAllGalleryIllustrations(plugin, vaultAnimeItems = []) {
   // 1. 先与本地磁盘目录对账，自动剔除用户已在本地删除图片的残留记录
   reconcileIllustrationCollectionWithDisk(plugin);
 
@@ -1454,7 +1455,7 @@ function collectAllGalleryIllustrations(plugin) {
       "附件/画册典藏"
     );
     const subjectTitleById = new Map();
-    for (const a of vaultAnimeItems || []) {
+    for (const a of Array.isArray(vaultAnimeItems) ? vaultAnimeItems : []) {
       const sid = String(a?.subjectId || "").trim();
       if (sid && a?.title) subjectTitleById.set(sid, String(a.title));
     }
@@ -1485,7 +1486,7 @@ function collectAllGalleryIllustrations(plugin) {
       const cachedAspect = plugin.__diskIllustAspectCache.get(aspectCacheKey);
 
       const diskItem = {
-        id: `disk-illust-${fileName}`,
+        id: `disk-illust-${normRel}`,
         title: displayTitle,
         characterName: inferredChar,
         animeTitle: matchedAnimeTitle,
@@ -1517,7 +1518,8 @@ function collectAllGalleryIllustrations(plugin) {
           scannedViaVault = true;
           const fileName = vf.name || vp.split("/").pop() || "";
           const statSize = Number(vf.stat?.size || 0);
-          const mtimeIso = vf.stat?.mtime ? new Date(vf.stat.mtime).toISOString() : new Date().toISOString();
+          const time = Number(vf.stat?.mtime);
+          const mtimeIso = new Date(Number.isFinite(time) && time > 0 && time <= 8640000000000000 ? time : Date.now()).toISOString();
           pushScannedIllust(fileName, vp, statSize, mtimeIso, "");
         }
       }
@@ -1534,9 +1536,10 @@ function collectAllGalleryIllustrations(plugin) {
         let mtimeIso = new Date().toISOString();
         try {
           const st = fs.statSync(absFile);
+          if (!st.isFile()) continue;
           statSize = st.size || 0;
           if (st.mtime) mtimeIso = st.mtime.toISOString();
-        } catch (_) {}
+        } catch (_) { continue; }
         pushScannedIllust(f, relPath, statSize, mtimeIso, absFile);
       }
     }
@@ -2566,6 +2569,7 @@ function openIllustrationLightboxModal(plugin, illust, onRefresh, navContext = n
     }
 
     const actions = contentEl.createDiv("curator-illust-lb-actions");
+    galleryPicks.sourceButton(actions, cur.sourceLabel, openExternalUrlInSystemBrowser);
     if (isDesktopNodeAvailable() && cur.localPath) {
       const openDirBtn = actions.createEl("button", {
         cls: "curator-btn",
@@ -2776,6 +2780,19 @@ function _renderIllustrationGalleryWorkspaceInner(plugin, container, vaultAnimeI
     };
   }
   const uiState = plugin.__illustGalleryState;
+  const canSuggest = word => galleryPicks.matches(word, uiState.ageMode);
+  const showPicks = word => {
+    uiState.searchReqSeq = (uiState.searchReqSeq || 0) + 1;
+    uiState.onlineKeyword = word;
+    uiState.onlineTab = "picks";
+    uiState.artTheme = "";
+    uiState.onlineLoading = false;
+    uiState.onlineDeferred = true;
+    uiState.pixivResults = [];
+    uiState.bangumiResults = [];
+    uiState.expandedKeywords = [];
+  };
+  uiState.refreshOnline = null;
   if (!uiState.onlineTab) uiState.onlineTab = "pixiv";
   if (typeof uiState.excludeAI !== "boolean") {
     uiState.excludeAI = plugin.settings?.illustExcludeAI !== false;
@@ -2795,7 +2812,7 @@ function _renderIllustrationGalleryWorkspaceInner(plugin, container, vaultAnimeI
     uiState.searchQuery = options.searchQuery;
   }
 
-  const initialIllusts = collectAllGalleryIllustrations(plugin);
+  const initialIllusts = collectAllGalleryIllustrations(plugin, vaultAnimeItems);
 
   // 顶栏：上排标题与操作按钮，下排左置独立筛选栏（避免与右侧「本地目录 / 导入图片 / 在线搜图」混淆）
   const header = container.createDiv("curator-char-header bm-hall-header-stack");
@@ -2892,7 +2909,8 @@ function _renderIllustrationGalleryWorkspaceInner(plugin, container, vaultAnimeI
   // 在线搜图与路径配置抽屉（本地已藏画册筛选栏移至抽屉下方紧邻展厅区域，避免展开搜图时出现上下两个搜索框混淆）
   if (uiState.showOnlineDrawer) {
     const mobileIllust = isMobileEnv();
-    const drawer = container.createDiv("curator-char-add-drawer");
+    const drawer = container.createDiv("curator-char-add-drawer bm-art-search");
+    const renderGalleryPicks = galleryPicks.createBrowser(requestUrl);
 
     const sBar = drawer.createDiv("curator-char-add-searchbar");
     const kwInput = sBar.createEl("input", {
@@ -2900,7 +2918,7 @@ function _renderIllustrationGalleryWorkspaceInner(plugin, container, vaultAnimeI
       cls: "curator-input curator-char-kw-input",
       placeholder: mobileIllust
         ? "输入角色名 / 作品名 / 标签（自动跨语种匹配）…"
-        : "输入角色名 / 作品名 / 标签（如：芙莉莲 / 洛琪希 / フリーレン，自动跨语种模糊匹配）..."
+        : "输入角色名、作品名或标签（支持中日文）"
     });
     kwInput.value = uiState.onlineKeyword || "";
 
@@ -2917,21 +2935,21 @@ function _renderIllustrationGalleryWorkspaceInner(plugin, container, vaultAnimeI
       const fold = drawer.createEl("details", { cls: "curator-mobile-filter-fold" });
       filterFoldSummary = fold.createEl("summary", { cls: "curator-mobile-filter-summary" });
       const foldBody = fold.createDiv("curator-mobile-filter-body");
-      advHost = foldBody.createDiv("curator-char-add-searchbar");
+      advHost = foldBody.createDiv("curator-char-add-searchbar bm-art-advanced");
       pathHost = foldBody;
     }
 
     const pathBar = pathHost.createDiv("curator-illust-path-config-row");
-    if (!mobileIllust) {
-      drawer.insertBefore(pathBar, sBar);
-    }
-    pathBar.createSpan({ text: mobileIllust ? "保存路径：" : "画册本地保存路径（修改后自动迁移已有画册文件）：" });
+
+    pathBar.createSpan({ text: "保存位置" });
     const pathInput = pathBar.createEl("input", {
       type: "text",
       cls: "curator-input",
       placeholder: "例如：附件/画册典藏"
     });
-    pathInput.style.width = mobileIllust ? "100%" : "240px";
+    pathInput.setAttribute("aria-label", "画册保存位置，修改后自动迁移已有画册文件");
+    pathInput.title = "修改后自动迁移已有画册文件";
+    kwInput.setAttribute("aria-label", "搜索画作");
     const oldFolderVal = String(plugin.settings.illustrationGalleryFolder || "附件/画册典藏").trim();
     pathInput.value = oldFolderVal;
 
@@ -2950,14 +2968,21 @@ function _renderIllustrationGalleryWorkspaceInner(plugin, container, vaultAnimeI
       bindLiveDirectoryWatcher();
       renderMasonryStage();
     };
+    pathInput.oninput = () => {
+      let tip = pathBar.querySelector(".bm-art-migrate");
+      if (!tip) tip = pathBar.createSpan({cls:"bm-art-migrate",text:"修改保存位置后会自动迁移已有画册文件。"});
+      tip.style.cssText = "flex-basis:100%;grid-column:1/-1";
+      tip.hidden = pathInput.value.trim() === oldFolderVal;
+    };
     pathInput.onchange = commitIllustFolderChange;
 
-    const charInput = advHost.createEl("input", {
+    pathBar.createSpan({ text: "归属角色" });
+    const charInput = pathBar.createEl("input", {
       type: "text",
-      cls: "curator-input",
-      placeholder: "归属角色名（可选）"
+      cls: "curator-input bm-art-owner",
+      placeholder: "可选，保存时归入角色"
     });
-    if (!mobileIllust) charInput.style.maxWidth = "145px";
+    charInput.setAttribute("aria-label", "归属角色名（可选）");
 
     // 搜索匹配模式选择
     const modeSelect = advHost.createEl("select", {
@@ -2965,9 +2990,9 @@ function _renderIllustrationGalleryWorkspaceInner(plugin, container, vaultAnimeI
     });
     modeSelect.title = "选择 Pixiv 搜索匹配范围（默认自动将中文角色名扩展为日文原名进行模糊检索，不局限于中文内容）";
     [
-      { val: "fuzzy", label: "跨语种模糊扩展 (推荐)" },
-      { val: "broad", label: "标题+简介+标签宽泛模糊" },
-      { val: "tag", label: "标签部分匹配 (s_tag)" }
+      { val: "fuzzy", label: "跨语种搜索" },
+      { val: "broad", label: "标题、简介与标签" },
+      { val: "tag", label: "按标签搜索" }
     ].forEach((m) => {
       const opt = modeSelect.createEl("option", { value: m.val, text: m.label });
       if (uiState.searchMode === m.val) opt.selected = true;
@@ -2979,7 +3004,7 @@ function _renderIllustrationGalleryWorkspaceInner(plugin, container, vaultAnimeI
     });
     ageSelect.title = "对齐 Pixiv 年龄分级筛选：默认仅展示全年龄内容（自动过滤 R-18），也可按需切换严选模式或包含 R-18";
     const ageModeOptions = [
-      { val: "safe", label: "全年龄 (排除 R-18)" },
+      { val: "safe", label: "全年龄" },
       { val: "safe_strict", label: "全年龄·严选 (排除敏感)" },
       { val: "all", label: "全部年龄 (含 R-18)" },
       { val: "r18", label: "仅 R-18" }
@@ -3071,11 +3096,12 @@ function _renderIllustrationGalleryWorkspaceInner(plugin, container, vaultAnimeI
       renderSourceTabsAndGrid();
     };
 
-    // 双面板切换栏：默认展示 Pixiv 插画面板，可手动切换到 Bangumi 角色立绘面板
+    // 精选只在角色名完全匹配时显示。普通在线搜索独立按需启动。
     const tabSwitchBar = drawer.createDiv("curator-illust-source-tabs");
     tabSwitchBar.style.display = "flex";
     tabSwitchBar.style.alignItems = "center";
     tabSwitchBar.style.gap = "8px";
+    tabSwitchBar.style.flexWrap = "wrap";
     tabSwitchBar.style.marginTop = "8px";
     tabSwitchBar.style.marginBottom = "4px";
 
@@ -3099,25 +3125,61 @@ function _renderIllustrationGalleryWorkspaceInner(plugin, container, vaultAnimeI
         expandedKwBadge.textContent = "";
       }
 
+      const hasPicks = canSuggest(uiState.onlineKeyword);
+      const inPicks = hasPicks && uiState.onlineTab === "picks";
+      sizeConfigBar.style.display = inPicks ? "none" : "";
+      if (hasPicks) {
+        const tab = tabSwitchBar.createEl("button", {
+          cls: "curator-btn bm-art-tab" + (inPicks ? " is-primary" : ""),
+          text: `洛琪希精选 (${galleryPicks.count})`
+        });
+        tab.onclick = () => {
+          if (!inPicks) {
+            uiState.onlineTab = "picks";
+            renderSourceTabsAndGrid();
+          }
+        };
+      }
+
       const pixivTabBtn = tabSwitchBar.createEl("button", {
         cls: `curator-btn ${uiState.onlineTab === "pixiv" ? "is-primary" : ""}`,
-        text: `Pixiv 插画面板 (${pixivList.length})`
+        text: uiState.onlineDeferred ? "搜 Pixiv" : `Pixiv 插画面板 (${pixivList.length})`
       });
       pixivTabBtn.onclick = (e) => {
         e.preventDefault();
+        if (uiState.onlineDeferred) return triggerOnlineSearch("pixiv");
         uiState.onlineTab = "pixiv";
         renderSourceTabsAndGrid();
       };
 
       const bgmTabBtn = tabSwitchBar.createEl("button", {
         cls: `curator-btn ${uiState.onlineTab === "bangumi" ? "is-primary" : ""}`,
-        text: `Bangumi 角色立绘面板 (${bgmList.length})`
+        text: uiState.onlineDeferred ? "搜 Bangumi" : `Bangumi 角色立绘面板 (${bgmList.length})`
       });
       bgmTabBtn.onclick = (e) => {
         e.preventDefault();
+        if (uiState.onlineDeferred) return triggerOnlineSearch("bangumi");
         uiState.onlineTab = "bangumi";
         renderSourceTabsAndGrid();
       };
+
+      if (inPicks) {
+        resultsBox.empty();
+        renderGalleryPicks(resultsBox, {
+          state: uiState,
+          open: openExternalUrlInSystemBrowser,
+          preview: item => openIllustrationLightboxModal(plugin, item, null),
+          saved: label => plugin.settings.illustrationCollection?.some(item =>
+            item?.sourceLabel === label || galleryPicks.matchesSource(label, item?.sourceLabel)),
+          save: async meta => {
+            await saveIllustrationToVaultFolder(plugin, meta);
+            if (stageHost.isConnected) renderMasonryStage();
+          },
+          character: () => charInput.value.trim(),
+          notice: message => { if (Notice) new Notice(message); }
+        });
+        return;
+      }
 
       tabSwitchBar.createSpan({
         cls: "curator-mono",
@@ -3146,10 +3208,16 @@ function _renderIllustrationGalleryWorkspaceInner(plugin, container, vaultAnimeI
             : uiState.onlineTab === "pixiv"
               ? `未在当前年龄分级（${ageLabelMap[uiState.ageMode] || "全年龄"}）下检出「${uiState.onlineKeyword}」相关插画（可切换年龄分级、尝试简短角色名${otherCount > 0 ? `，或切换查看 ${otherCount} 张 Bangumi 角色立绘` : ""}）。`
               : `未在 Bangumi 角色立绘面板检出「${uiState.onlineKeyword}」相关角色立绘。`;
-        resultsBox.createDiv({
-          cls: "curator-rs-empty",
-          text: emptyHint
-        });
+        const hint = resultsBox.createDiv({cls: "curator-rs-empty", text: emptyHint});
+        if (!uiState.onlineKeyword && canSuggest("洛琪希")) {
+          const suggest = hint.createEl("button", {
+            cls: "bm-art-suggest", text: "试试「洛琪希」", attr: { type: "button" }
+          });
+          suggest.onclick = () => {
+            kwInput.value = "洛琪希";
+            triggerOnlineSearch();
+          };
+        }
         return;
       }
 
@@ -3352,14 +3420,27 @@ function _renderIllustrationGalleryWorkspaceInner(plugin, container, vaultAnimeI
       });
     };
 
-    let searchReqSeq = 0;
-    const triggerOnlineSearch = async () => {
-      const kw = (kwInput.value || uiState.onlineKeyword || "").trim();
-      if (!kw) return;
+    const triggerOnlineSearch = async (source) => {
+      const kw = kwInput.value.trim();
+      if (!kw) {
+        uiState.searchReqSeq = (uiState.searchReqSeq || 0) + 1;
+        Object.assign(uiState, {
+          onlineKeyword:"", onlineTab:"pixiv", onlineLoading:false, onlineDeferred:false,
+          pixivResults:[], bangumiResults:[], expandedKeywords:[]
+        });
+        renderSourceTabsAndGrid();
+        return;
+      }
       kwInput.value = kw;
-      const reqId = ++searchReqSeq;
+      if (!source && canSuggest(kw)) {
+        showPicks(kw);
+        renderSourceTabsAndGrid();
+        return;
+      }
+      const reqId = uiState.searchReqSeq = (uiState.searchReqSeq || 0) + 1;
+      uiState.onlineDeferred = false;
       uiState.onlineKeyword = kw;
-      uiState.onlineTab = "pixiv"; // 每次搜索默认展示 Pixiv 面板
+      uiState.onlineTab = source || "pixiv";
       uiState.onlineLoading = true;
       renderSourceTabsAndGrid();
       try {
@@ -3370,15 +3451,15 @@ function _renderIllustrationGalleryWorkspaceInner(plugin, container, vaultAnimeI
             searchMode: uiState.searchMode,
             plugin
           });
-        if (reqId !== searchReqSeq) return; // 丢弃过期的并发旧请求响应，防止覆盖最新筛选结果
+        if (reqId !== uiState.searchReqSeq) return;
         uiState.pixivResults = pixivResults || [];
         uiState.bangumiResults = bangumiResults || [];
         uiState.expandedKeywords = expandedKeywords || [kw];
         uiState.pixivNetworkBlocked = Boolean(pixivNetworkBlocked);
       } finally {
-        if (reqId === searchReqSeq) {
+        if (reqId === uiState.searchReqSeq) {
           uiState.onlineLoading = false;
-          renderSourceTabsAndGrid();
+          if (uiState.onlineTab !== "picks") uiState.refreshOnline?.();
         }
       }
     };
@@ -3386,11 +3467,12 @@ function _renderIllustrationGalleryWorkspaceInner(plugin, container, vaultAnimeI
       triggerOnlineSearch();
     };
     kwInput.onkeydown = (ev) => {
-      if (ev.key === "Enter") {
+      if (ev.key === "Enter" && !ev.isComposing) {
         ev.preventDefault();
         triggerOnlineSearch();
       }
     };
+    uiState.refreshOnline = () => { if (drawer.isConnected) renderSourceTabsAndGrid(); };
     renderSourceTabsAndGrid();
   }
 
@@ -3422,6 +3504,17 @@ function _renderIllustrationGalleryWorkspaceInner(plugin, container, vaultAnimeI
     cls: "curator-char-filter-match-count curator-mono"
   });
   illustMatchCountEl.style.display = "none";
+  const related = illustBrowseFilterBar.createEl("button", {
+    cls: "bm-art-suggest", text: "在线查看洛琪希精选", attr: { type: "button" }
+  });
+  related.hidden = true;
+  related.onclick = () => {
+    if (!canSuggest(searchInput.value)) return;
+    showPicks(searchInput.value.trim());
+    uiState.showOnlineDrawer = true;
+    renderIllustrationGalleryWorkspace(plugin, container, vaultAnimeItems, options);
+    container.querySelector(".bm-art-tab")?.focus();
+  };
 
   const stageHost = container.createDiv("curator-illust-stage-host");
 
@@ -3467,7 +3560,7 @@ function _renderIllustrationGalleryWorkspaceInner(plugin, container, vaultAnimeI
       container._bmgsStageCleanup = null;
     }
 
-    const allLatest = collectAllGalleryIllustrations(plugin);
+    const allLatest = collectAllGalleryIllustrations(plugin, vaultAnimeItems);
     if (countBadgeEl && countBadgeEl.isConnected) {
       countBadgeEl.textContent = `共收录 ${allLatest.length} 幅画作`;
     }
@@ -3491,6 +3584,7 @@ function _renderIllustrationGalleryWorkspaceInner(plugin, container, vaultAnimeI
       : allLatest;
 
     if (illustBrowseFilterBar && illustBrowseFilterBar.isConnected) {
+      related.hidden = uiState.showOnlineDrawer || !canSuggest(q);
       const showFilterBar = allLatest.length > 0 || Boolean(q);
       illustBrowseFilterBar.style.display = showFilterBar ? "" : "none";
       if (illustMatchCountEl) {
@@ -8321,6 +8415,200 @@ function getMultiHallStyles() {
   color: var(--text-normal) !important;
   font-weight: 700;
 }
+
+/* 主题检索按需打开，公开分享图保持原始画幅。 */
+.curator-illust-workspace .curator-char-add-drawer :is(input, select, .curator-mono) { max-width:100%; box-sizing:border-box; }
+.curator-illust-workspace .curator-illust-expanded-kw-badge:empty { display:none; }
+.curator-illust-workspace .curator-illust-expanded-kw-badge { overflow-wrap:anywhere; }
+.curator-illust-workspace button.bm-art-suggest[hidden] { display:none !important; }
+.curator-illust-workspace button.bm-art-suggest,
+.curator-illust-workspace .bm-art-themes button.curator-btn {
+  background:transparent !important; border:0 !important; box-shadow:none !important;
+  font:inherit; height:auto !important; padding:5px 7px !important; cursor:pointer;
+  color:var(--bm7-text-dim,var(--text-muted)) !important;
+}
+.curator-illust-workspace button.bm-art-suggest,
+.curator-illust-workspace .bm-art-source, .curator-illust-lightbox-modal .bm-art-source {
+  color:var(--bm7-accent,var(--text-accent)) !important;
+  text-decoration:underline; text-underline-offset:3px; text-decoration-thickness:1px;
+}
+.bm8-darkroom-modal.curator-illust-lightbox-modal a.bm-art-source { color:#bcd6ff !important; }
+.curator-illust-workspace .bm-art-themes,
+.curator-illust-workspace .bm-art-actions {
+  display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:12px;
+}
+.curator-illust-workspace .bm-art-themes {
+  padding:6px 0; border-block-end:1px solid var(--bm7-border,var(--background-modifier-border));
+}
+.curator-illust-workspace .bm-art-themes button.curator-btn:is(:hover,[aria-pressed=true]) {
+  background:var(--bm7-accent-soft,rgba(91,108,242,.14)) !important;
+  color:var(--bm7-text,var(--text-normal)) !important;
+}
+.curator-illust-workspace .bm-art-themes button.curator-btn[aria-pressed=true] { font-weight:700 !important; }
+.curator-illust-workspace .bm-art-note, .curator-illust-workspace .bm-art-message {
+  margin-inline-start:auto; color:var(--bm7-text-dim,var(--text-muted)); font-size:12px;
+}
+.curator-illust-workspace .bm-art-display span { margin:0; }
+/* 独立于角色寻访，双端宿主控件保持相同的触控高度。 */
+.curator-illust-workspace .bm-art-search {
+  --plate-ink:var(--bm7-ink,var(--text-normal,#302a27));
+  --plate-muted:var(--bm7-ink-2,var(--text-muted,#756a60));
+  --plate-rule:var(--bm7-line,var(--background-modifier-border));
+  --plate-blue:var(--bm7-accent,var(--text-accent));
+  --plate-wash:color-mix(in srgb,var(--plate-blue) 6%,transparent);
+  color:var(--plate-ink); container:art-search / inline-size;
+  margin-block:8px 12px;display:flex;flex-direction:column;gap:10px;
+}
+.curator-illust-workspace .bm-art-search :is(.curator-illust-path-config-row,.curator-char-add-searchbar) {
+  flex-wrap:wrap;align-items:center;gap:9px;margin:0;min-width:0;
+}
+.curator-illust-workspace .bm-art-search .curator-illust-path-config-row {
+  order:0;color:var(--plate-muted);font-size:12px;
+}
+.curator-illust-workspace .bm-art-search .curator-illust-path-config-row > span {flex:none}
+.curator-illust-workspace .bm-art-search .curator-illust-path-config-row > input {flex:1 1 180px}
+.curator-illust-workspace .bm-art-search .curator-illust-path-config-row > input.bm-art-owner {flex:0 1 24%;min-width:min(180px,100%)}
+.curator-illust-workspace .bm-art-search .curator-char-add-searchbar:not(.bm-art-advanced){order:-1}
+.curator-illust-workspace .bm-art-search input.curator-input,
+.curator-illust-workspace .bm-art-search .curator-char-add-searchbar > :is(select,button.curator-btn) {
+  box-sizing:border-box !important; height:38px !important;min-height:38px !important;
+  padding:0 12px !important;line-height:1.45 !important;font-size:13px !important;
+  max-width:100%; border-radius:9px !important; margin:0 !important;
+}
+.curator-illust-workspace .bm-art-search input.curator-input { min-width:0; color:var(--plate-ink) !important; background:var(--bm7-panel-bg,var(--bm7-surface,transparent)) !important; border:1px solid var(--plate-rule) !important; }
+.curator-illust-workspace .bm-art-search input.curator-char-kw-input {
+  flex:1 1 215px; font-size:15px !important; padding-left:14px !important;
+  background:var(--plate-wash) !important; border-color:color-mix(in srgb,var(--plate-blue) 40%,var(--plate-rule)) !important;
+}
+.curator-illust-workspace .bm-art-search input.curator-input:focus {
+  border-color:var(--plate-blue) !important; box-shadow:0 0 0 3px var(--plate-wash) !important; outline:0;
+}
+.curator-illust-workspace .bm-art-search input.curator-input::placeholder {color:var(--plate-muted);opacity:.85}
+.curator-illust-workspace .bm-art-search .curator-char-add-searchbar > select {padding-right:24px !important}
+.curator-illust-workspace .bm-art-search .curator-illust-source-tabs {margin:3px 0 0 !important;min-width:0;gap:6px !important;}
+.curator-illust-workspace .bm-art-search .curator-illust-source-tabs button.curator-btn {
+  font-weight:550 !important;color:var(--plate-muted) !important;height:auto !important;
+  line-height:1.5;box-shadow:none !important;padding:5px 9px !important;
+  background:transparent !important;border:1px solid transparent !important;white-space:normal !important;
+}
+.curator-illust-workspace .bm-art-search .curator-illust-source-tabs button.curator-btn:is(:hover,.is-primary) {
+  color:var(--plate-blue) !important; background:var(--plate-wash) !important;
+}
+.curator-illust-workspace .bm-art-search .curator-illust-source-tabs button.curator-btn.is-primary {font-weight:700 !important}
+.curator-illust-workspace .bm-art-search .bm-art-themes { gap:clamp(6px,1cqw,16px); padding:0 0 9px; border-color:var(--plate-rule); }
+.curator-illust-workspace .bm-art-search .bm-art-themes button.curator-btn {font-size:13px!important;color:var(--plate-muted)!important;position:relative;}
+.curator-illust-workspace .bm-art-search .bm-art-themes button[aria-pressed=true].curator-btn {
+  background:transparent !important; color:var(--plate-ink) !important;
+}
+.curator-illust-workspace .bm-art-search .bm-art-themes button[aria-pressed=true]::after {
+  content:""; position:absolute; inset:auto 7px -4px; height:2px; border-radius:1px;background:var(--plate-blue);
+}
+.curator-illust-workspace .bm-art-themes .bm-art-note { font-size:12px; color:var(--plate-muted); margin-inline-start:auto; }
+.curator-illust-workspace .bm-art-search .bm-art-themes button.bm-art-link {font-size:12px!important;color:var(--plate-blue)!important;text-decoration:underline;text-underline-offset:3px}
+.curator-illust-workspace .bm-art-grid {
+  --plate-gap:clamp(10px,1.35cqw,22px);gap:var(--plate-gap);
+  max-height:min(65vh,660px); padding:4px 3px 7px 1px; overscroll-behavior:contain;
+  margin-top:11px; grid-template-columns:repeat(4,minmax(0,1fr));align-items:start;
+}
+.curator-illust-workspace .bm-art-grid .bm-art-card {
+  min-width:0;background:transparent; border:0; border-radius:0; color:var(--plate-ink);
+}
+.curator-illust-workspace .bm-art-display {
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px;
+  position:relative; min-width:0;min-height:0; border-radius:9px;overflow:hidden;background:var(--plate-wash);
+}
+.curator-illust-workspace .bm-art-display:not(.is-ready) {min-height:130px;}
+.curator-illust-workspace .bm-art-display:not(.is-ready) .bm-art-note {margin:0;}
+.curator-illust-workspace .bm-art-display.is-ready {background:transparent}
+.curator-illust-workspace .bm-art-grid button.bm-art-preview {
+  display:block !important; padding:0 !important; cursor:zoom-in;box-sizing:border-box !important;
+  width:100% !important; height:auto !important; max-width:100%; min-height:0 !important;
+  margin:0 !important;background:transparent !important; border:0 !important;
+  box-shadow:none !important; outline-offset:-3px; overflow:hidden; border-radius:9px !important;
+}
+.curator-illust-workspace .bm-art-grid .bm-art-preview img {
+  display:block; width:100%; height:auto; min-height:0; max-height:none;
+  object-fit:contain; margin:0; border:none; border-radius:0;
+}
+.curator-illust-workspace .bm-art-grid.is-prints {
+  display:flex; flex-wrap:wrap; align-items:flex-start;
+}
+.curator-illust-workspace .bm-art-grid.is-prints .bm-art-card {
+  flex:var(--image-ratio,1) 1 0%;
+  min-width:min(174px,100%); max-width:min(420px,100%);
+}
+.curator-illust-workspace .bm-art-grid.is-prints .bm-art-display {align-self:center;width:100%;max-width:calc(var(--image-ratio,1) * min(51vh,470px))}
+.curator-illust-workspace .bm-art-grid.is-prints .bm-art-card:is(.is-linked,.is-online) {max-width:min(100%,calc(var(--image-ratio,1) * min(51vh,470px)))}
+.curator-illust-workspace .bm-art-grid.is-characters {align-items:stretch;grid-template-columns:1fr 1fr 1.35fr;gap:12px var(--plate-gap);}
+.curator-illust-workspace .bm-art-grid.is-characters .bm-art-card:nth-child(-n+2) {grid-row:span 2}
+.curator-illust-workspace .bm-art-grid.is-characters .bm-art-display {
+  flex:1; background:
+    radial-gradient(ellipse at 50% 48%,color-mix(in srgb,#fff7df 22%,transparent),transparent 66%),
+    linear-gradient(152deg,var(--plate-wash),color-mix(in srgb,#c4a067 12%,transparent));
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--plate-rule) 65%,transparent);
+}
+.curator-illust-workspace .bm-art-grid.is-characters .bm-art-card:nth-child(-n+2) .bm-art-display {min-height:clamp(270px,29cqw,41vh)}
+.curator-illust-workspace .bm-art-grid.is-characters .bm-art-card:nth-child(n+3) .bm-art-display {min-height:clamp(104px,11cqw,15.5vh)}
+.curator-illust-workspace .bm-art-grid.is-characters .bm-art-preview {position:absolute;inset:0;height:100%!important;display:grid!important;place-items:center;}
+.curator-illust-workspace .bm-art-grid.is-characters .bm-art-preview img {width:100%;height:100%;box-sizing:border-box;padding:9px;position:absolute;inset:0}
+.curator-illust-workspace .bm-art-grid.is-characters .bm-art-preview.is-expressions img {height:157%;top:0;padding:8px 12px;object-position:50% 0%}
+.curator-illust-workspace .bm-art-grid .curator-illust-online-info {
+  display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 7px;align-content:start;
+  padding:9px 1px 1px;flex:0 0 auto;
+}
+.curator-illust-workspace .bm-art-grid .bm-art-meta {
+  grid-column:1/-1;display:flex;align-items:center;gap:7px;font-size:11px;line-height:1.4;color:var(--plate-muted);
+}
+.curator-illust-workspace .bm-art-grid .bm-art-number {
+  color:var(--plate-blue);font:italic 600 13px/1.1 Georgia,serif;font-variant-numeric:tabular-nums;
+}
+.curator-illust-workspace .bm-art-grid .bm-art-number::after {display:inline-block;content:"";width:15px;margin-left:7px;vertical-align:middle;height:1px;background:currentColor;opacity:.5}
+.curator-illust-workspace .bm-art-grid .curator-illust-online-title {
+  font-family:"Songti SC","Source Han Serif SC","SimSun",serif;font-size:16px;font-weight:700;
+  grid-column:1/-1;line-height:1.4;letter-spacing:.04em;
+}
+.curator-illust-workspace .bm-art-grid .curator-illust-online-sub {grid-column:1/-1; font-size:12px;line-height:1.5;}
+.curator-illust-workspace .bm-art-actions {grid-column:1/-1;justify-content:space-between;gap:4px;min-width:0;}
+.curator-illust-workspace .bm-art-search .bm-art-actions button.bm-art-save {height:29px !important;font-size:12px !important;padding:0 8px!important;white-space:nowrap}
+.curator-illust-workspace .bm-art-search .bm-art-actions .bm-art-source {font-size:12px;white-space:nowrap}
+.curator-illust-workspace .bm-art-actions button.bm-art-save:disabled {opacity:.72;cursor:default;}
+.curator-illust-workspace .bm-art-grid.is-characters .curator-illust-online-info {grid-template-columns:minmax(0,1fr) auto;}
+.curator-illust-workspace .bm-art-grid.is-characters .curator-illust-online-title {grid-column:1;align-self:center}
+.curator-illust-workspace .bm-art-grid.is-characters .bm-art-actions {grid-column:2;gap:10px;}
+@container art-search (max-width: 1000px) {
+  .curator-illust-workspace .bm-art-search .curator-char-add-searchbar {display:grid;grid-template-columns:1fr 1fr 1fr auto;}
+  .curator-illust-workspace .bm-art-search .curator-char-kw-input {grid-column:1/-2;}
+  .curator-illust-workspace .bm-art-search .curator-char-add-searchbar > button.is-primary {grid-area:1/-2/2/-1;}
+  .curator-illust-workspace .bm-art-search .curator-illust-ai-toggle {grid-column:3/-1}
+  .curator-illust-workspace .bm-art-grid.is-prints .bm-art-card {flex:1 1 28%;max-width:calc(50% - var(--plate-gap)/2)}
+  .curator-illust-workspace .bm-art-grid.is-characters .bm-art-actions {grid-column:1/-1}
+  .curator-illust-workspace .bm-art-grid.is-characters .curator-illust-online-title {grid-column:1/-1}
+}
+@container art-search (max-width: 760px) {
+  .curator-illust-workspace .bm-art-search .curator-char-add-searchbar {grid-template-columns:repeat(2,minmax(0,1fr));}
+  .curator-illust-workspace .bm-art-search .curator-char-kw-input {grid-column:1/-1}
+  .curator-illust-workspace .bm-art-search .curator-char-add-searchbar > button.is-primary {grid-area:auto;}
+  .curator-illust-workspace .bm-art-search .curator-illust-ai-toggle {grid-column:auto;}
+  .curator-illust-workspace .bm-art-search .curator-char-add-searchbar > :is(select,button.curator-btn) {min-width:0;width:100%;text-overflow:ellipsis;}
+  .curator-illust-workspace .bm-art-search .curator-illust-path-config-row {display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px;}
+  .curator-illust-workspace .bm-art-search .curator-illust-path-config-row > input {width:100%;min-width:0!important}
+  .curator-illust-workspace .bm-art-grid.is-characters {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .curator-illust-workspace .bm-art-grid.is-characters .bm-art-card:nth-child(-n+2) {grid-row:auto}
+  .curator-illust-workspace .bm-art-grid.is-characters .bm-art-card:nth-child(-n+2) .bm-art-display {min-height:clamp(208px,52cqw,340px)}
+  .curator-illust-workspace .bm-art-grid.is-prints .bm-art-card {flex-basis:42%}
+  .curator-illust-workspace .bm-art-themes .bm-art-note {margin:4px 0 0;flex:1 1 230px;}
+}
+@container art-search (max-width: 400px) {
+  .curator-illust-workspace .bm-art-grid.is-prints .bm-art-card {flex-basis:100%;max-width:100%}
+  .curator-illust-workspace .bm-art-grid.is-characters .bm-art-actions {align-items:flex-start;flex-direction:column;}
+  .curator-illust-workspace .bm-art-search .curator-char-add-searchbar > :is(select,button.curator-btn) {padding-inline:6px!important;font-size:12px!important;}
+  .curator-illust-workspace .bm-art-search .curator-char-add-searchbar > select {padding-inline-end:16px!important;}
+}
+@media (prefers-reduced-motion:no-preference) {
+  .curator-illust-workspace:not([data-bm7-motion="off"]):not([data-bm7-motion="none"]) .bm-art-search .bm-art-display.is-ready > .bm-art-preview {animation:bm-print-in .35s cubic-bezier(.2,.73,.22,1) backwards;}
+}
+[data-bm7-motion="off"] .curator-illust-workspace .bm-art-preview,[data-bm7-motion="none"] .curator-illust-workspace .bm-art-preview {animation:none!important;}
+@keyframes bm-print-in {from {opacity:0;translate:0 5px} to {opacity:1;translate:none}}
 
 /* 🖼️ 画册典藏阁在线搜图台 */
 .curator-illust-path-config-row {

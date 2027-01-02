@@ -34,8 +34,9 @@ const GALLERY_SANCTUARY_CSS = String.raw`
   position:relative;display:flex;flex-direction:column;gap:14px;min-width:0;width:100%;color:var(--bm7-ink,var(--text-normal));font-size:13px;line-height:1.5;outline:none;}
 .theme-dark .bmgs-root{--gs-plaster:#2b2824;--gs-plaster-2:#211f1c;--gs-floor:#3a2f26;--gs-floor-2:#1d1814;--gs-ceil:#1f1d1a;--gs-desk:#2a2018;--gs-paper:#e9e1d1;--gs-paper-2:#d9cfbb;--gs-cloth:#26302c;--gs-beam:rgba(255,214,150,.20);}
 .bmgs-root *{box-sizing:border-box;}
-.bmgs-root button,.bmgs-root button:hover,.bmgs-root button:focus,.bmgs-root button:active{-webkit-appearance:none;appearance:none;background:transparent !important;background-color:transparent !important;border:0 !important;box-shadow:none !important;height:auto !important;min-height:0 !important;padding:0 !important;margin:0;white-space:normal !important;font:inherit;color:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent;}
-.bmgs-root button:focus-visible{outline:2px solid var(--bm7-accent,var(--interactive-accent)) !important;outline-offset:2px;border-radius:4px;}
+/* 只重置一次。叠加 :hover 等伪类会盖过组件的内边距和高度，使指针反复进出。 */
+.bmgs-root button{-webkit-appearance:none;appearance:none;background:transparent !important;background-color:transparent !important;border:0 !important;box-shadow:none !important;height:auto !important;min-height:0 !important;padding:0 !important;margin:0;white-space:normal !important;font:inherit;color:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent;}
+.bmgs-root button:focus-visible{outline:2px solid var(--bm7-accent,var(--interactive-accent)) !important;outline-offset:2px;}
 .bmgs-root svg{flex:none;display:block;}
 .bmgs-root[data-motion="off"] *{transition:none !important;animation:none !important;}
 `;
@@ -55,7 +56,7 @@ const CSS_FOYER = String.raw`
 .bmgs-lintel::-webkit-scrollbar{display:none;}
 .bmgs-root .bmgs-plaque{flex:none;display:flex;align-items:baseline;gap:8px;max-width:220px;padding:7px 14px 7px 12px !important;border-radius:3px;color:var(--bm7-ink-2,var(--text-muted));background:linear-gradient(180deg,rgba(255,255,255,.55),rgba(255,255,255,.15)) !important;box-shadow:inset 0 0 0 1px var(--bm7-line,rgba(0,0,0,.1)) !important;transition:color .25s,transform .25s;}
 .theme-dark .bmgs-root .bmgs-plaque{background:linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,.01)) !important;}
-.bmgs-root .bmgs-plaque:hover{color:var(--bm7-ink,var(--text-normal));transform:translateY(-1px);}
+.bmgs-root .bmgs-plaque:hover{color:var(--bm7-ink,var(--text-normal));}
 .bmgs-plaque-no{font-family:Georgia,"Times New Roman",serif;font-size:13px;color:var(--bm7-gold,#b48a43);}
 .bmgs-plaque-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;}
 .bmgs-plaque-n{font-size:12px;color:var(--bm7-ink-3,var(--text-faint));}
@@ -77,8 +78,8 @@ const CSS_ROOM = String.raw`
 .theme-dark .bmgs-beam{mix-blend-mode:screen;}
 .bmgs-lamp{position:absolute;top:0;width:14px;height:11px;transform:translateX(-50%);border-radius:1px 1px 6px 6px;background:linear-gradient(180deg,#3b3733,#15130f);}
 .bmgs-lamp::after{content:"";position:absolute;left:3px;right:3px;bottom:-2px;height:3px;border-radius:50%;background:#ffe6b0;box-shadow:0 0 10px 3px rgba(255,220,150,.75);}
-.bmgs-hangs{position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;justify-content:center;align-items:stretch;gap:var(--row-gap,36px);padding:10px 4% 22px;transform:translate3d(calc(var(--px,0)*-7px),calc(var(--py,0)*-4px),0);transition:transform .5s ease-out;}
-.bmgs-root[data-caption="always"] .bmgs-hangs,.bmgs-root[data-caption-effective="always"] .bmgs-hangs{padding-bottom:68px;}
+/* 转墙箭头只能接管画框以外的空白区域。 */
+.bmgs-hangs{position:absolute;inset:0;z-index:5;pointer-events:none;display:flex;flex-direction:column;justify-content:center;align-items:stretch;gap:var(--row-gap,36px);padding:14px 4% 74px;transform:translate3d(calc(var(--px,0)*-7px),calc(var(--py,0)*-4px),0);transition:transform .5s ease-out;}
 .bmgs-row{display:flex;justify-content:center;align-items:center;gap:var(--col-gap,38px);min-width:0;}
 .bmgs-root[data-dir="next"] .bmgs-hangs{animation:bmgs-walk-next .62s cubic-bezier(.2,.8,.2,1);}
 .bmgs-root[data-dir="prev"] .bmgs-hangs{animation:bmgs-walk-prev .62s cubic-bezier(.2,.8,.2,1);}
@@ -94,7 +95,7 @@ const CSS_ROOM = String.raw`
 .bmgs-root .bmgs-stroll[disabled]{display:none;}
 `;
 const CSS_FRAME = String.raw`
-.bmgs-hang{position:relative;flex:none;cursor:zoom-in;}
+.bmgs-hang{position:relative;flex:none;cursor:zoom-in;pointer-events:auto;}
 .bmgs-hang::before{content:"";position:absolute;left:-30%;right:-30%;top:-25%;bottom:-15%;z-index:-1;pointer-events:none;background:radial-gradient(closest-side,rgba(255,232,190,.38),transparent);}
 .theme-dark .bmgs-hang::before{background:radial-gradient(closest-side,rgba(255,215,150,.16),transparent);}
 .bmgs-frame{position:relative;padding:var(--mold,10px);border-radius:1px;transition:transform .45s cubic-bezier(.2,.8,.2,1),box-shadow .45s;box-shadow:0 22px 26px -18px rgba(0,0,0,.55),0 4px 8px -4px rgba(0,0,0,.35);}
@@ -116,8 +117,9 @@ const CSS_FRAME = String.raw`
 .bmgs-root[data-caption="hover"] .bmgs-hang:hover .bmgs-cartel,.bmgs-root[data-caption="hover"] .bmgs-hang:focus-within .bmgs-cartel{opacity:1;transform:translate(-50%,0);}
 .bmgs-cartel-t{font-size:12.5px;font-weight:600;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .bmgs-cartel-s{font-size:12px;color:#6d665c;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.bmgs-root .bmgs-unhang{position:absolute;top:-10px;right:-10px;z-index:6;display:flex;align-items:center;gap:4px;padding:4px 8px !important;border-radius:999px;font-size:12px;color:#5b3b33;background:#fbf6ef !important;box-shadow:0 2px 6px rgba(0,0,0,.3) !important;opacity:0;transform:scale(.85);transition:opacity .2s,transform .2s;}
-.bmgs-hang:hover .bmgs-unhang,.bmgs-unhang:focus-visible,.bmgs-unhang.is-armed{opacity:1;transform:scale(1);}
+.bmgs-root .bmgs-unhang{position:absolute;top:-10px;right:-10px;z-index:6;display:flex;align-items:center;justify-content:center;gap:4px;padding:4px 8px !important;border-radius:999px;font-size:12px;color:#5b3b33;background:#fbf6ef !important;box-shadow:0 2px 6px rgba(0,0,0,.3) !important;opacity:0;transition:opacity .2s;}
+.bmgs-hang:hover .bmgs-unhang,.bmgs-plate:hover .bmgs-unhang,.bmgs-tile:hover .bmgs-unhang,.bmgs-unhang:focus-visible,.bmgs-unhang.is-armed{opacity:1;}
+.bmgs-root .bmgs-unhang:hover,.bmgs-root .bmgs-unhang:focus-visible{color:#a33728;background:#fff !important;}
 .bmgs-root .bmgs-unhang.is-armed{color:#fff;background:#a8473a !important;}
 .bmgs-unhang-txt{display:none;white-space:nowrap;}
 .bmgs-unhang.is-armed .bmgs-unhang-txt{display:inline;}
@@ -162,7 +164,6 @@ const CSS_BOOK = String.raw`
 .bmgs-root[data-caption="hover"] .bmgs-plate-cap{opacity:0;transition:opacity .25s;}
 .bmgs-root[data-caption="hover"] .bmgs-plate:hover .bmgs-plate-cap{opacity:1;}
 .bmgs-plate .bmgs-unhang{top:-12px;right:-12px;}
-.bmgs-plate:hover .bmgs-unhang{opacity:1;transform:scale(1);}
 .bmgs-blank{display:flex;align-items:center;justify-content:center;flex:1;color:#b2a894;font-size:12px;letter-spacing:.3em;}
 .bmgs-tabs{position:absolute;top:5%;bottom:5%;left:100%;width:56px;display:flex;flex-direction:column;gap:3px;overflow-y:auto;scrollbar-width:none;padding:4px 0;z-index:0;}
 .bmgs-tabs::-webkit-scrollbar{display:none;}
@@ -196,7 +197,7 @@ const CSS_WALL = String.raw`
 .bmgs-root .bmgs-toggle[aria-pressed="true"]{color:#3b2a12;font-weight:600;background:linear-gradient(180deg,#f5e2b5,#dab46b) !important;box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 2px 6px -2px rgba(90,60,20,.35) !important;}
 .bmgs-flow{display:flex;flex-wrap:wrap;gap:var(--g,10px);min-width:0;}
 .bmgs-flow::after{content:"";flex-grow:999;}
-.bmgs-tile{position:relative;height:var(--rh,240px);flex-grow:var(--ar,1);flex-basis:calc(var(--rh,240px)*var(--ar,1));max-width:100%;overflow:hidden;border-radius:3px;cursor:zoom-in;background:var(--bm7-surface-2,rgba(0,0,0,.06));}
+.bmgs-tile{position:relative;min-width:min(100%,96px);height:var(--rh,240px);flex-grow:var(--ar,1);flex-basis:calc(var(--rh,240px)*var(--ar,1));max-width:100%;overflow:hidden;border-radius:3px;cursor:zoom-in;background:var(--bm7-surface-2,rgba(0,0,0,.06));}
 .bmgs-tile img{display:block;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .45s,transform .6s cubic-bezier(.2,.8,.2,1);}
 .bmgs-tile img.is-ready{opacity:1;}
 .bmgs-tile:hover img{transform:scale(1.025);}
@@ -207,10 +208,9 @@ const CSS_WALL = String.raw`
 .bmgs-root[data-caption="hover"] .bmgs-tile-cap{opacity:0;}
 .bmgs-root[data-caption="hover"] .bmgs-tile:hover .bmgs-tile-cap{opacity:1;}
 .bmgs-tile .bmgs-unhang{top:6px;right:6px;}
-.bmgs-tile:hover .bmgs-unhang{opacity:1;transform:scale(1);}
 @media (hover:none),(pointer:coarse){
   .bmgs-root .bmgs-stroll{color:var(--bm7-ink-3,rgba(120,110,95,.65));}
-  .bmgs-root .bmgs-unhang:not(.is-armed){opacity:0;pointer-events:none;}
+  .bmgs-root .bmgs-unhang:not(.is-armed):not(:focus-visible){opacity:0;pointer-events:none;}
   .bmgs-root[data-caption="hover"] .bmgs-cartel{opacity:1;transform:translate(-50%,0);}
   .bmgs-root[data-caption="hover"] .bmgs-plate-cap{opacity:1;}
   .bmgs-root[data-caption="hover"] .bmgs-tile-cap{opacity:1;}
@@ -320,13 +320,14 @@ function frameSize(aspect, area, maxW, maxH) {
 }
 
 /* 展墙分墙：按视平线居中，常规视口单排精挂（3～4 幅大画配独立射灯），超高视口允许双排 */
-function planWalls(list, wallW, wallH, captionAlways) {
+function planWalls(list, wallW, wallH) {
   const rows = wallH >= 560 && wallW >= 820 ? 2 : 1;
   const maxPerRow = wallW >= 1060 ? 4 : wallW >= 700 ? 3 : wallW >= 440 ? 2 : 1;
   const colGap = clamp(wallW * 0.052, 22, 58);
-  const rowGap = captionAlways ? 64 : 36;
+  const rowGap = 68;
   const usableW = wallW * 0.88;
-  const bottomClearance = captionAlways ? 84 : 32;
+  // 即使铭牌仅在悬停时揭示，也要为标题和副标留位置。
+  const bottomClearance = 88;
   const rowH = Math.max(120, (wallH - bottomClearance - rowGap * (rows - 1)) / rows);
   const chrome = (h) => 2 * (clamp(h * 0.045, 6, 14) + clamp(h * 0.10, 8, 28));
   const picMaxH = Math.max(90, rowH * 0.94);
@@ -416,21 +417,42 @@ function loadImg(holder, ill, ctx, onAspectShift) {
   return img;
 }
 
-/* 撤下按钮：首次点击变「确认撤下」，3 秒内再点才真正删除 */
+/* 撤下按钮：给用户 3 秒独立确认，双击和长按键盘不算确认。 */
 function unhangBtn(ill, ctx) {
-  const b = btn('bmgs-unhang', { icon: 'remove', label: '撤下这幅' });
-  b.appendChild(mk('span', 'bmgs-unhang-txt', '确认撤下'));
+  const local = String(ill.localPath || '').trim();
+  const trash = local && !/^(?:https?:|data:)/i.test(local);
+  const label = trash ? '删除画作并将本地图片移入回收站' : '移除画作记录';
+  const b = btn('bmgs-unhang', { icon: 'remove', label });
+  b.appendChild(mk('span', 'bmgs-unhang-txt', trash ? '确认删除' : '确认移除'));
   let timer = 0;
+  const cancel = () => {
+    window.clearTimeout(timer);
+    b.classList.remove('is-armed');
+    b.setAttribute('aria-label', label);
+    b.title = label;
+  };
+  b.addEventListener('blur', () => { if (!b.disabled) cancel(); });
+  b.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && b.classList.contains('is-armed')) {
+      ev.stopPropagation();
+      ev.preventDefault();
+      cancel();
+    }
+    if (ev.repeat && (ev.key === 'Enter' || ev.key === ' ')) ev.preventDefault();
+  });
   b.addEventListener('click', async (ev) => {
     ev.stopPropagation();
+    if (b.disabled || ev.detail > 1) return;
     if (!b.classList.contains('is-armed')) {
       b.classList.add('is-armed');
-      timer = window.setTimeout(() => b.classList.remove('is-armed'), 3000);
+      b.title = '确认' + label;
+      b.setAttribute('aria-label', b.title);
+      timer = window.setTimeout(cancel, 3000);
       return;
     }
     window.clearTimeout(timer);
     b.disabled = true;
-    try { if (ctx.onDeleteItem) await ctx.onDeleteItem(ill); } finally { b.disabled = false; b.classList.remove('is-armed'); }
+    try { if (ctx.onDeleteItem) await ctx.onDeleteItem(ill); } finally { b.disabled = false; cancel(); }
   });
   return b;
 }
@@ -441,6 +463,7 @@ function bindPiece(node, ill, list, index, ctx) {
   node.setAttribute('aria-label', (ill.title || '画作') + (subLine(ill) ? '，' + subLine(ill) : ''));
   node.addEventListener('click', () => ctx.onOpenLightbox && ctx.onOpenLightbox(ill, list, index));
   node.addEventListener('keydown', (ev) => {
+    if (ev.target !== node) return;
     if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); ctx.onOpenLightbox && ctx.onOpenLightbox(ill, list, index); }
   });
   node.addEventListener('contextmenu', (ev) => { if (ctx.onContextMenu) { ev.preventDefault(); ctx.onContextMenu(ev, ill, list, index); } });
@@ -509,16 +532,7 @@ function renderSalon(stage, env) {
   const placard = mk('div', 'bmgs-placard');
   stage.appendChild(placard);
 
-  const coarseTouch = Boolean(
-    window.matchMedia && window.matchMedia('(hover: none), (pointer: coarse)').matches
-  );
-  const captionAlways = state.captionMode === 'always' || coarseTouch;
-  const plan = planWalls(
-    list,
-    wall.clientWidth || hostW * 0.9,
-    wall.clientHeight || 400,
-    captionAlways
-  );
+  const plan = planWalls(list, wall.clientWidth || hostW * 0.9, wall.clientHeight || 400);
   const total = plan.walls.length;
   if (env.anchorId) {
     const at = plan.walls.findIndex((w) => w.some((r) => r.some((c) => c.ill.id === env.anchorId)));
@@ -551,7 +565,7 @@ function renderSalon(stage, env) {
       const sub = subLine(c.ill);
       if (sub) cartel.appendChild(mk('div', 'bmgs-cartel-s', sub));
       hang.appendChild(cartel);
-      if (ctx.onDeleteItem) frame.appendChild(unhangBtn(c.ill, ctx));
+      if (ctx.onDeleteItem) hang.appendChild(unhangBtn(c.ill, ctx));
       bindPiece(hang, c.ill, list, c.index, ctx);
       row.appendChild(hang);
     });

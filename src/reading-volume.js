@@ -208,7 +208,7 @@ function createReader(art,dispose,wake,reduced){
    cover.position.z=-.071;cover.rotation.y=PI;cover.material.opacity=1;cover.material.transparent=false;cover.visible=true
   }
   if(direction){
-   progress=Math.min(1,progress+dt*1.73);
+   progress=reduced?1:Math.min(1,progress+dt*1.73);
    const f=ease(direction>0?progress:1-progress);
    flip.rotation.y=-.056-(PI-.112)*f;flip.position.z=.008;
    for(const geom of [sheet,back]){
@@ -227,6 +227,6 @@ function createReader(art,dispose,wake,reduced){
   if(reduced||!source){clear();return}
   ++serial;onInfo=null;closing=true;wake()
  }
- return {read,turn,render,hit,hide,get active(){return visible&&!closing},get moving(){return visible&&(closing||direction!==0||open<1)},close(){clear();dispose(scene)}}
+ return {read,turn,render,hit,hide,reduceMotion(v){reduced=v},get active(){return visible&&!closing},get moving(){return visible&&(closing||direction!==0||open<1)},close(){clear();dispose(scene)}}
 }
 module.exports={createReader,sections,describe};

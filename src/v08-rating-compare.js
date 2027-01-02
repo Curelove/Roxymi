@@ -45,6 +45,7 @@ const {
   applyAmbient
 } = require("./v07-core.js");
 const multiSiteRatingService = require("./multisite-rating-service.js");
+const onlineRatings = require("./online-ratings.js");
 const { paperSlipSwap, animateDrawerReveal } = require("./v08-motion-and-lens.js");
 
 const RATING_COMPARE_STYLE_ID = "bm9-rating-compare-styles";
@@ -561,7 +562,8 @@ function ensureRatingCompareStyles() {
     el.id = RATING_COMPARE_STYLE_ID;
     document.head.appendChild(el);
   }
-  if (el.textContent !== CSS) el.textContent = CSS;
+  const styles = CSS + onlineRatings.CSS;
+  if (el.textContent !== styles) el.textContent = styles;
 }
 
 /* ============================== 纯函数工具 ============================== */
@@ -952,6 +954,10 @@ function createSlideRule(svc, onCursor) {
 
 /* ============================== 主入口 ============================== */
 
+// One session per dashboard. A rebuilt ratings pane must not reset the active work,
+// and a second pane or a different library must never inherit that work.
+const ratingsViews = new WeakMap();
+
 function renderRatingCompareWorkspace(container, ctx = {}) {
   if (!container) return;
   ensureRatingCompareStyles();
@@ -974,6 +980,15 @@ function renderRatingCompareWorkspace(container, ctx = {}) {
   };
   const motionOn = () => motionEnabled(container);
 
+  const owner = ctx.stateOwner || container;
+  owner._bm9RcDispose?.();
+  const session = ratingsViews.get(owner);
+  const vault = plugin?.app?.vault;
+  if (session && (session.plugin !== plugin || session.vault !== vault)) {
+    container._bm9RcV9State = null;
+  } else if (ctx.stateOwner && session) {
+    container._bm9RcV9State = session.state;
+  }
   if (!container._bm9RcV9State) {
     container._bm9RcV9State = {
       lens: "rank",
@@ -992,6 +1007,7 @@ function renderRatingCompareWorkspace(container, ctx = {}) {
     };
   }
   const st = container._bm9RcV9State;
+  ratingsViews.set(owner, {plugin, vault, state:st});
   if (!st.filter || typeof st.filter !== "object") st.filter = { time: "", state: "", sync: "all" };
   if (st.onlySynced) {
     st.filter.sync = "synced";
@@ -1005,25 +1021,18 @@ function renderRatingCompareWorkspace(container, ctx = {}) {
     if (st.lens === "gap") st.lens = "rank";
     st.search = "";
     st.view = "list";
+    st.boardTop = st.drawerTop = 0;
     pendingFocus = true;
   }
 
-  if (container._bm9RcUnsub) {
-    try {
-      container._bm9RcUnsub();
-    } catch (_) {}
-    container._bm9RcUnsub = null;
-  }
-  if (typeof container._bm9RcTeardown === "function") {
-    try {
-      container._bm9RcTeardown();
-    } catch (_) {}
-  }
   const token = {};
   container._bm9RcToken = token;
   const alive = () => container._bm9RcToken === token;
   const teardowns = [];
-  container._bm9RcTeardown = () => {
+  owner._bm9RcDispose = () => {
+    if (!alive()) return;
+    delete owner._bm9RcDispose;
+    delete container._bm9RcToken;
     teardowns.splice(0).forEach((fn) => {
       try {
         fn();
@@ -1038,6 +1047,21 @@ function renderRatingCompareWorkspace(container, ctx = {}) {
    */
   clear(container);
   const root = h("div.bm9rc");
+  if (ctx.focusItem) st.online = false;
+  const switchMode = online => {
+    if (!alive() || !!st.online === online) return;
+    st.online = online;
+    renderRatingCompareWorkspace(container, {...ctx, focusItem:null});
+    if (!container.matches(":focus-within")) {
+      container.querySelector('[data-rating-mode][aria-pressed="true"]')?.focus({preventScroll:true});
+    }
+  };
+  if (st.online) {
+    container.appendChild(root);
+    if (!st.onlineState) st.onlineState = {};
+    teardowns.push(onlineRatings.mount(root, {plugin, items, openExternal, switchMode, state:st.onlineState}));
+    return;
+  }
   const headEl = h("header.bm9rc-head");
   const fbarEl = h("div.bm9rc-fbar", { attr: { role: "group", "aria-label": "筛选作品" } });
   const vsegEl = h("div.bm9rc-vseg");
@@ -1050,7 +1074,6 @@ function renderRatingCompareWorkspace(container, ctx = {}) {
   root.append(headEl, fbarEl, vsegEl, mainEl);
   root.dataset.view = st.view === "stats" ? "stats" : "list";
   container.appendChild(root);
-  document.querySelectorAll("body > .bm9rc-portal").forEach((n) => n.remove());
 
   let narrow = false;
   const measureNarrow = () => {
@@ -1093,9 +1116,12 @@ function renderRatingCompareWorkspace(container, ctx = {}) {
   const filterActive = () => Boolean(st.filter.time || st.filter.state || (st.filter.sync && st.filter.sync !== "all"));
   const ensureSelection = () => {
     if (st.selectedKey && model.byKey.has(st.selectedKey)) return;
+    // A removed selection must never quietly turn into the top-ranked work.
+    st.drawerOpen = false;
+    st.bindOpenKey = "";
     const first = orderProfiles("rank", model.scoped)[0] || orderProfiles("rank", model.profiles)[0];
     st.selectedKey = first ? first.cacheKey : "";
-    if (!first) st.drawerOpen = false;
+
   };
   /** 时间 / 状态 / 外站数据三项筛选同时作用于榜单和统计卡；搜索只用来在榜单里找作品 */
   const getFiltered = () => {
@@ -1410,7 +1436,7 @@ function renderRatingCompareWorkspace(container, ctx = {}) {
     const lastSync = model.profiles.reduce((m, p) => Math.max(m, p.syncedAt || 0), 0);
 
     const titles = h("div.bm9rc-titles", [
-      h("h2.bm9rc-title", { text: "四站评分对比" }),
+      onlineRatings.heading("四站评分对比", false, switchMode),
       h("p.bm9rc-facts", [
         h("span", ["共 ", h("b", { text: String(model.profiles.length) }), " 部"]),
         h("span", ["外站已同步 ", h("b", { text: String(a.syncedCount) })]),
@@ -2301,6 +2327,7 @@ function renderRatingCompareWorkspace(container, ctx = {}) {
     clear(actsEl);
     const busy = st.syncingOneKey === p.cacheKey;
     const open = st.bindOpenKey === p.cacheKey;
+    const quarter = onlineRatings.localTarget(p.item);
     put(
       actsEl,
       h(
@@ -2312,6 +2339,20 @@ function renderRatingCompareWorkspace(container, ctx = {}) {
         },
         [icon("refresh", 14), h("span", { text: busy ? "正在拉取…" : "重新拉取四站" })]
       ),
+      quarter
+        ? h(
+            "button.bm9rc-b.bm9rc-act.rx-or-from-local",
+            {
+              attr: { type:"button", disabled: Boolean(st.syncingOneKey) },
+              title: "查看本地首播季度的排名，必要时用这部作品的编号向 Bangumi 核对日期",
+              on: { click: () => {
+                st.onlineState = onlineRatings.fromLibrary(st.onlineState, {...quarter, title:p.item.name});
+                switchMode(true);
+              } }
+            },
+            [icon("calendar", 14), h("span", { text: "看季度排名" })]
+          )
+        : null,
       p.item.file
         ? h(
             "button.bm9rc-b.bm9rc-act",
@@ -2785,13 +2826,9 @@ function renderRatingCompareWorkspace(container, ctx = {}) {
   };
 
   /* ============================== 订阅与首帧 ============================== */
-  container._bm9RcUnsub = svc.subscribeMultiSiteSync((snap) => {
+  const unsubscribe = svc.subscribeMultiSiteSync((snap) => {
     if (!alive() || !container.isConnected) {
-      if (container._bm9RcUnsub) {
-        try {
-          container._bm9RcUnsub();
-        } catch (_) {}
-      }
+      unsubscribe();
       return;
     }
     if (snap && !snap.running && snap.finishedAt && snap.finishedAt !== st.lastFinishedAt) {
@@ -2810,6 +2847,20 @@ function renderRatingCompareWorkspace(container, ctx = {}) {
     schedule({ all: true });
   });
 
+  teardowns.push(unsubscribe, () => {
+    if (scrollEl.clientHeight) st.boardTop = scrollEl.scrollTop;
+    if (dscroll.clientHeight) st.drawerTop = dscroll.scrollTop;
+    if (rafId) cancelAnimationFrame(rafId);
+    if (listTimer) clearTimeout(listTimer);
+    if (drawerEl._bm9CloseTid) clearTimeout(drawerEl._bm9CloseTid);
+  });
+  scrollEl.addEventListener("scroll", () => {
+    if (alive() && scrollEl.clientHeight) st.boardTop = scrollEl.scrollTop;
+  });
+  dscroll.addEventListener("scroll", () => {
+    if (alive() && dscroll.clientHeight) st.drawerTop = dscroll.scrollTop;
+  });
+
   computeModel();
   ensureSelection();
   applyNarrow(measureNarrow() === null ? false : measureNarrow());
@@ -2825,6 +2876,7 @@ function renderRatingCompareWorkspace(container, ctx = {}) {
   renderViewSeg();
   renderBoard(false);
   renderInsights();
+  if (st.boardTop) scrollEl.scrollTop = st.boardTop;
   if (pendingFocus && st.selectedKey && model.byKey.has(st.selectedKey)) {
     st.drawerOpen = false;
     requestAnimationFrame(() => alive() && openDrawer(st.selectedKey, { smooth: false }));
@@ -2835,10 +2887,12 @@ function renderRatingCompareWorkspace(container, ctx = {}) {
     sideCell.classList.add("is-open");
     markRows();
     renderStage();
+    updateSafeArea();
+    if (st.drawerTop) dscroll.scrollTop = st.drawerTop;
     requestAnimationFrame(() => {
       if (!alive()) return;
       updateSafeArea();
-      revealRow(st.selectedKey, false);
+      if (st.boardTop == null) revealRow(st.selectedKey, false);
     });
   } else {
     st.drawerOpen = false;

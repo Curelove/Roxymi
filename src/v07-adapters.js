@@ -870,7 +870,8 @@ function createAnimeStageContext(plugin, items, deskRuntime = {}) {
             info.PosterFallback || entry.cover || ""
           );
           if (!info.cover) throw new Error("未能保存封面图片");
-          await noteManager.createAnimeNote(plugin.app, plugin.settings, info, {
+          const added = await noteManager.createAnimeNote(plugin.app, plugin.settings, info, {
+            arrivalFor: plugin,
             watchedEpisodes: "0",
             watchUrl: "",
             personalSummary: "",
@@ -885,12 +886,11 @@ function createAnimeStageContext(plugin, items, deskRuntime = {}) {
             netabaShowToolbar: plugin.settings.netabaShowToolbar,
             netabaEmbedHeight: plugin.settings.netabaEmbedHeight
           });
-          if (Notice) new Notice(`已将《${info.name || entry.name}》加入「想看」并创建笔记`);
-          if (typeof deskRuntime.refreshStage === "function") {
-            deskRuntime.refreshStage();
-          } else if (deskRuntime.rootContainer && typeof plugin.renderScoreDashboard === "function") {
-            await plugin.renderScoreDashboard(deskRuntime.rootContainer, deskRuntime.deskOptions || {});
+          if (!added.created) {
+            if (Notice) new Notice("已有同名笔记，未重复收录。");
+            return {ok:false,error:"duplicate"};
           }
+          await require("./library-arrival").finishImport(plugin,added,info.name || entry.name,Notice);
           return { ok: true, name: info.name || entry.name };
         } catch (err) {
           if (Notice) {

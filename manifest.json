@@ -1,7 +1,7 @@
 {
   "id": "bangumi-manager",
   "name": "洛琪米 · Roxymi",
-  "version": "1.2.0-beta.2",
+  "version": "1.2.0-beta.3",
   "minAppVersion": "1.4.0",
   "description": "追番、补番、写手札，管理本地剧集与收藏。支持 Bangumi 同步、RSS 订阅和三维档案馆。原名 Bangumi Manager。",
   "author": "苦惹爱",

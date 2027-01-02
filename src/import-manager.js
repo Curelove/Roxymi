@@ -23,6 +23,9 @@ const animeActivityService = require("./anime-activity-and-random-service.js");
 const v07Core = require("./v07-core.js");
 const v07Adapters = require("./v07-adapters.js");
 const { stampMotionAttrs } = require("./v07-themes.js");
+const { mountDraw, DRAW_STYLE } = require("./random-collection-ui");
+const { libraryIndex, withSubjectLock } = require("./random-collection");
+const { persistCover } = require("./random-collection-cover");
 
 const WATCH_STATES2 = ["已看", "在看", "想看", "抛弃"];
 
@@ -282,16 +285,12 @@ async function searchMalForImport(keyword) {
 }
 
 const IMPORT_STYLE_ID = "bm-intake-hub-style";
-function ensureImportModalStyles() {
-  if (typeof document === "undefined" || document.getElementById(IMPORT_STYLE_ID)) return;
+function ensureImportModalStyles(document) {
+  if (!document || document.getElementById(IMPORT_STYLE_ID)) return;
   const style = document.createElement("style");
   style.id = IMPORT_STYLE_ID;
   style.textContent = `
-.bm-intake-modal .modal-content { padding: 16px 20px 20px; }
-.bm-intake-route-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--bm7-line, var(--background-modifier-border)); }
-.bm-intake-route-btn { appearance: none !important; height: 30px; padding: 0 11px !important; border-radius: 8px !important; border: 1px solid var(--bm7-line, var(--background-modifier-border)) !important; background: var(--bm7-surface-2, var(--background-secondary)) !important; color: var(--bm7-ink-2, var(--text-muted)) !important; font-size: 12.5px !important; font-weight: 600 !important; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; box-shadow: none !important; transition: all .14s ease; }
-.bm-intake-route-btn:hover { color: var(--bm7-ink, var(--text-normal)) !important; background: var(--bm7-surface-3, var(--background-modifier-hover)) !important; }
-.bm-intake-route-btn.is-active { background: var(--bm7-accent, var(--interactive-accent)) !important; border-color: var(--bm7-accent, var(--interactive-accent)) !important; color: var(--bm7-accent-ink, var(--text-on-accent, #fff)) !important; font-weight: 700 !important; }
+${DRAW_STYLE}
 .bm-intake-src-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; }
 .bm-intake-src-seg { display: inline-flex; flex-wrap: wrap; gap: 3px; padding: 3px; border-radius: 9px; background: var(--bm7-seg-bg, var(--background-secondary)); border: 1px solid var(--bm7-line, var(--background-modifier-border)); }
 .bm-intake-src-btn { appearance: none !important; border: none !important; background: transparent !important; color: var(--bm7-ink-2, var(--text-muted)) !important; padding: 4px 10px !important; border-radius: 6px !important; font-size: 12px !important; font-weight: 600 !important; cursor: pointer; box-shadow: none !important; }
@@ -322,13 +321,14 @@ const SingleAnimeImportModal = class extends Modal {
   }
 
   onOpen() {
-    ensureImportModalStyles();
     const { contentEl } = this;
+    const doc = contentEl.ownerDocument;
+    ensureImportModalStyles(doc);
     contentEl.empty();
 
     if (this.modalEl) {
       this.modalEl.classList.add("bm7-root", "bm-intake-modal");
-      const sourceRoot = typeof document !== "undefined" ? document.querySelector(".curator-desk-root") : null;
+      const sourceRoot = doc.querySelector(".curator-desk-root");
       try {
         const ap = v07Adapters.getAppearance(this.plugin);
         stampMotionAttrs(this.modalEl, ap, sourceRoot);
@@ -343,7 +343,7 @@ const SingleAnimeImportModal = class extends Modal {
     contentEl.style.width = "100%";
     contentEl.style.boxSizing = "border-box";
 
-    contentEl.createEl("h2", { text: "收录新番 · 多源建档中心", attr: { style: "margin:0 0 10px;font-size:18px;font-weight:800;" } });
+    contentEl.createEl("h2", { text: "收录番剧", attr: { style: "margin:0 0 10px;font-size:18px;font-weight:800;" } });
 
     // Top unified intake route switcher (replaces hidden Obsidian sidebar menu!)
     const routeBar = contentEl.createDiv("bm-intake-route-bar");
@@ -358,37 +358,61 @@ const SingleAnimeImportModal = class extends Modal {
       return b;
     };
 
-    addRouteBtn("在线搜番建档", "search", true, null);
+    const searchRoute = addRouteBtn("在线搜番", "search", true, () => switchMode(false));
+    const randomRoute = addRouteBtn("随机一部", "dice", false, () => switchMode(true));
+    searchRoute.setAttribute("aria-pressed", "true");
+    randomRoute.setAttribute("aria-pressed", "false");
     if (typeof this.plugin?.openBatchAnimeImportModal === "function") {
-      addRouteBtn("Bangumi 账号批量导入", "refresh", false, () => {
+      addRouteBtn("批量导入", "refresh", false, () => {
         this.close();
         this.plugin.openBatchAnimeImportModal();
       });
     }
     if (typeof this.plugin?.openCustomAnimeModal === "function") {
-      addRouteBtn("手动自定义建档", "pen", false, () => {
+      addRouteBtn("手动建档", "pen", false, () => {
         const kw = keywordInput ? keywordInput.value.trim() : "";
         this.close();
         this.plugin.openCustomAnimeModal({ initialName: kw });
       });
     }
     if (!isMobileEnv() && isDesktopNodeAvailable() && typeof this.plugin?.openLocalMediaLinkerModal === "function") {
-      addRouteBtn("扫描本地目录建档", "folder", false, () => {
+      addRouteBtn("本地扫描", "folder", false, () => {
         this.close();
         this.plugin.openLocalMediaLinkerModal(null);
       });
     }
 
-    // Multi-source switcher (Bangumi / AniList / MyAnimeList)
-    const srcBar = contentEl.createDiv("bm-intake-src-bar");
+    const drawPane = contentEl.createDiv("rx-draw");
+    drawPane.hidden = true;
+    const searchPane = contentEl.createDiv("bm-intake-search");
+    this._draw = mountDraw(drawPane, this.plugin, (subject, cover) => {
+      const info = bangumiApi.animeInfoFromSubject(subject);
+      return this.createNote(info, "想看", false, { subject, cover });
+    });
+    const switchMode = draw => {
+      if (this._saving || draw === searchPane.hidden) return;
+      searchPane.hidden = draw;
+      drawPane.hidden = !draw;
+      for (const route of [searchRoute, randomRoute]) {
+        const active = route === (draw ? randomRoute : searchRoute);
+        route.classList.toggle("is-active", active);
+        route.setAttribute("aria-pressed", String(active));
+      }
+      if (draw) this._draw.open();
+      else keywordInput.focus();
+    };
+
+    // Keep any unfinished search and its selection when switching modes.
+    const srcBar = searchPane.createDiv("bm-intake-src-bar");
     const srcSeg = srcBar.createDiv("bm-intake-src-seg");
     const srcHint = srcBar.createSpan({ cls: "bm-intake-src-hint" });
 
-    const keywordInput = contentEl.createEl("input");
+    const keywordInput = searchPane.createEl("input");
     keywordInput.type = "text";
+    keywordInput.setAttribute("aria-label", "动画名称或条目 ID");
     keywordInput.style.width = "100%";
 
-    const actionRow = contentEl.createDiv();
+    const actionRow = searchPane.createDiv();
     actionRow.style.display = "flex";
     actionRow.style.flexWrap = "wrap";
     actionRow.style.alignItems = "center";
@@ -405,14 +429,14 @@ const SingleAnimeImportModal = class extends Modal {
       }
     };
 
-    const resultList = contentEl.createDiv();
+    const resultList = searchPane.createDiv();
     resultList.style.maxHeight = "40vh";
     resultList.style.overflowY = "auto";
     resultList.style.overflowX = "hidden";
     resultList.style.marginTop = "12px";
     resultList.style.paddingRight = "4px";
     resultList.style.boxSizing = "border-box";
-    const detailArea = contentEl.createDiv();
+    const detailArea = searchPane.createDiv();
     detailArea.style.marginTop = "14px";
 
     const srcButtons = new Map();
@@ -595,10 +619,17 @@ const SingleAnimeImportModal = class extends Modal {
     };
     if (this.initialQuery) {
       keywordInput.value = this.initialQuery;
-      setTimeout(() => search(), 30);
+      this._initialTimer = setTimeout(() => { if (!searchPane.hidden) search(); }, 30);
     } else {
-      setTimeout(() => keywordInput.focus(), 40);
+      this._initialTimer = setTimeout(() => { if (!searchPane.hidden) keywordInput.focus(); }, 40);
     }
+  }
+
+  onClose() {
+    clearTimeout(this._initialTimer);
+    this._searchSeq = (this._searchSeq || 0) + 1;
+    this._selectSeq = (this._selectSeq || 0) + 1;
+    this._draw?.close();
   }
 
   async selectResult(result, detailArea) {
@@ -748,14 +779,42 @@ const SingleAnimeImportModal = class extends Modal {
     };
   }
 
-  async createNote(info, watchState, shouldCreateFolder) {
+  async createNote(info, watchState, shouldCreateFolder, draw = null) {
+    if (this._saving) return;
+    this._saving = true;
+    const routes = this.contentEl.querySelectorAll(".bm-intake-route-btn");
+    routes.forEach(b => b.disabled = true);
+    try {
+      const vault = this.app.vault, root = this.plugin.settings.noteRootFolder;
+      return await withSubjectLock(vault, info.subjectId, async () => {
+        if (draw && (await libraryIndex(this.plugin, true))(draw.subject)) {
+          throw Object.assign(new Error("这部作品已经收录。"), { code: "duplicate" });
+        }
+        if (draw && (vault !== this.app.vault || root !== this.plugin.settings.noteRootFolder)) {
+          throw new Error("资料库已切换，请重新打开收录窗口。");
+        }
+        return this.writeNote(info, watchState, shouldCreateFolder, draw);
+      });
+    } finally {
+      this._saving = false;
+      routes.forEach(b => b.disabled = false);
+    }
+  }
+
+  async writeNote(info, watchState, shouldCreateFolder, draw) {
     const seasonInfo = noteManager.getSeasonInfo(info.date);
     info.state = watchState;
     info.recordDate = getTodayString();
     info.year = seasonInfo.year;
     info.season = seasonInfo.season;
 
-    if (info.isExternalSource) {
+    if (draw) {
+      const { filePath } = noteManager.resolveAnimeNotePath(this.plugin.settings, info);
+      if (this.app.vault.getAbstractFileByPath(filePath)) {
+        throw new Error("同名笔记已存在，未覆盖原笔记。可以换一部。");
+      }
+      info.cover = await persistCover(this.plugin, info, draw.cover);
+    } else if (info.isExternalSource) {
       info.cover = "";
       if (info.Poster) {
         try {
@@ -785,7 +844,8 @@ const SingleAnimeImportModal = class extends Modal {
 
     info.userRating = null;
     const bangumiUserId = String(this.plugin.settings.bangumiUserId || "").trim();
-    if (/^\d+$/.test(bangumiUserId) && info.subjectId) {
+    // A random pick is anonymous, including offline confirmation.
+    if (!draw && /^\d+$/.test(bangumiUserId) && info.subjectId) {
       try {
         info.userRating = await bangumiApi.getUserRatingForSubject(bangumiUserId, info.subjectId);
         if (info.userRating !== null) {
@@ -818,6 +878,7 @@ const SingleAnimeImportModal = class extends Modal {
       this.plugin.settings,
       info,
       {
+        arrivalFor: this.plugin,
         isCustom: Boolean(info.isExternalSource),
         referenceUrl: info.referenceUrl || "",
         referenceScore: info.referenceScore || "",
@@ -843,6 +904,7 @@ const SingleAnimeImportModal = class extends Modal {
       this.close();
       return;
     }
+    if (draw) cacheImportedScoreData(this.plugin, info);
     setSamplePreviewActive(this.plugin, false);
     animeActivityService
       .recordAnimeActivity(this.plugin, {
@@ -854,16 +916,9 @@ const SingleAnimeImportModal = class extends Modal {
         detail: `导入番剧卡片（${info.state || "想看"}${info.isExternalSource ? ` · ${info.sourceName}` : ""}）`
       })
       .catch(() => {});
-    if (typeof this.plugin.refreshOpenDashboardViews === "function") {
-      await this.plugin.refreshOpenDashboardViews();
-    }
-    new Notice("已创建动画笔记：" + result.filePath, 8000);
     this.close();
-    const file = this.app.vault.getAbstractFileByPath(result.filePath);
-    if (file) {
-      const leaf = this.app.workspace.getLeaf(true);
-      await leaf.openFile(file);
-    }
+    await require("./library-arrival").finishImport(this.plugin, result, info.CN || info.JP, Notice);
+
   }
 };
 
@@ -877,7 +932,7 @@ function cacheImportedScoreData(plugin, info) {
     plugin.settings.bangumiPublicRatingCache = publicCache;
   }
   const preciseScore = Number(info && info.preciseRating);
-  if (Number.isFinite(preciseScore)) {
+  if (Number.isFinite(preciseScore) && preciseScore > 0) {
     const preciseCache = Object.assign({}, plugin.settings.bangumiPreciseRatingCache || {});
     preciseCache[subjectId] = String(info.preciseRating);
     plugin.settings.bangumiPreciseRatingCache = preciseCache;

@@ -162,6 +162,27 @@ function mergeSettingsThreeWay(baseObj, diskObj, nextObj, prefix = "", conflictK
       continue;
     }
 
+    // Row numbers on the phone belong to one exact export. Combining two
+    // batches as an ordinary object/array can pair a number with a wrong note.
+    if (fullKey === "mobileSyncReceipt") {
+      conflictKeys.push(fullKey);
+      if (diskVal?.batch !== baseVal?.batch) {
+        // An already persisted replacement or revocation supersedes a stale write.
+        merged[k] = deepClone(diskVal ?? null);
+      } else if (nextVal?.batch !== baseVal?.batch) {
+        merged[k] = deepClone(nextVal ?? null);
+      } else if (diskVal?.batch && Array.isArray(diskVal.rows) &&
+                 diskVal.rows.length === nextVal?.rows?.length &&
+                 diskVal.rows.every((row,i) => row.path === nextVal.rows[i]?.path)) {
+        const receipt = deepClone(diskVal);
+        receipt.rows.forEach((row,i) => { if (nextVal.rows[i].used) row.used = true; });
+        merged[k] = receipt;
+      } else {
+        merged[k] = null;
+      }
+      continue;
+    }
+
     // Both changed the same key
     if (isPlainObject(diskVal) && isPlainObject(nextVal)) {
       merged[k] = mergeSettingsThreeWay(baseVal, diskVal, nextVal, fullKey, conflictKeys).merged;
@@ -498,6 +519,9 @@ class StandaloneVault extends Events {
     this._lowerPathMap = new Map([["", ""]]);
     this._textCache = new Map();
     this._selfWritingPaths = new Map();
+    // A File may outlive many reads. Keep the committed revision separate
+    // from the read cache so that a fresh read cannot hide an external edit.
+    this._writtenMarkdown = new WeakMap();
     this._watcher = null;
     this._watchTimers = new Map();
 
@@ -698,7 +722,9 @@ class StandaloneVault extends Events {
     if (this.getAbstractFileByPath(clean)) {
       throw new Error(`File already exists: ${clean}`);
     }
-    this._markSelfWrite(clean);
+    const markdown = /\.md$/i.test(clean);
+    if (markdown) this._selfWritingPaths.delete(clean.toLowerCase());
+    else this._markSelfWrite(clean);
     await this.adapter.write(clean, data);
     const st = await this.adapter.stat(clean);
     const file = this._upsertFileNode(clean, {
@@ -707,6 +733,7 @@ class StandaloneVault extends Events {
       size: st?.size || 0
     });
     this._textCache.set(clean, String(data || ""));
+    if (markdown) this._writtenMarkdown.set(file, hashTextSha256(data));
     this.trigger("create", file);
     return file;
   }
@@ -729,13 +756,16 @@ class StandaloneVault extends Events {
   async modify(file, data) {
     const target = file instanceof TFile ? file : this.getFileByPath(file);
     if (!target) throw new Error(`Cannot modify missing file: ${file?.path || file}`);
-    this._markSelfWrite(target.path);
+    const markdown = /\.md$/i.test(target.path);
+    if (markdown) this._selfWritingPaths.delete(target.path.toLowerCase());
+    else this._markSelfWrite(target.path);
     await this.adapter.write(target.path, data);
     const st = await this.adapter.stat(target.path);
     if (st) {
       target.stat = { ctime: st.ctime, mtime: st.mtime, size: st.size };
     }
     this._textCache.set(target.path, String(data || ""));
+    if (markdown) this._writtenMarkdown.set(target, hashTextSha256(data));
     this.trigger("modify", target);
     return target;
   }
@@ -944,7 +974,19 @@ class StandaloneVault extends Events {
       this.trigger("create", file);
       if (typeof onExternalFileChange === "function") onExternalFileChange("create", file);
     } else if (existing instanceof TFile) {
+      const committed = this._writtenMarkdown.get(existing);
+      const previousSize = existing.stat?.size;
       existing.stat = statObj;
+      if (committed) {
+        // Windows may deliver a notification after a long renderer stall.
+        // Match this exact revision, even if another consumer has read ahead.
+        if (previousSize === st.size) {
+          try {
+            if (hashTextSha256(fs.readFileSync(abs, "utf8")) === committed) return;
+          } catch (_) { /* treat a failed read as a possible external edit */ }
+        }
+        this._writtenMarkdown.delete(existing);
+      }
       this._textCache.delete(existing.path);
       this.trigger("modify", existing);
       if (typeof onExternalFileChange === "function") onExternalFileChange("modify", existing);
@@ -1326,12 +1368,13 @@ class PluginDataStore {
     return dir ? path.join(dir, ".bm-desktop-lock.json") : "";
   }
 
-  async readData() {
+  async readData({ remember = true } = {}) {
     if (this.inMemory) {
       return this._memoryData ? deepClone(this._memoryData) : null;
     }
     const dataPath = this.getDataJsonPath();
     if (!dataPath || !fs.existsSync(dataPath)) {
+      if (!remember) return null;
       this._lastReadMtimeMs = 0;
       this._lastKnownDiskHash = "";
       this._baseSnapshot = null;
@@ -1340,6 +1383,7 @@ class PluginDataStore {
     const st = fs.statSync(dataPath);
     const rawText = fs.readFileSync(dataPath, "utf8").replace(/^\uFEFF/, "");
     const parsed = rawText.trim() ? JSON.parse(rawText) : null;
+    if (!remember) return parsed;
     this._lastReadMtimeMs = st.mtimeMs || 0;
     this._lastKnownDiskHash = hashTextSha256(rawText);
     this._baseSnapshot = parsed ? deepClone(parsed) : null;
@@ -1773,6 +1817,9 @@ function createStandaloneApp(options = {}) {
     },
     async _readPluginData() {
       return await dataStore.readData();
+    },
+    async _peekMobileReceipt() {
+      return (await dataStore.readData({ remember: false }))?.mobileSyncReceipt;
     },
     async _writePluginData(_id, payload) {
       return await dataStore.writeData(payload);

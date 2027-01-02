@@ -290,7 +290,7 @@ function parseLooseTimestampMs(raw) {
   return 0;
 }
 
-async function recordAnimeActivity(plugin, payload = {}) {
+async function recordAnimeActivity(plugin, payload = {}, { deferSave = false } = {}) {
   if (!plugin || !plugin.settings) return null;
   if (!Array.isArray(plugin.settings.animeActivityLog)) {
     plugin.settings.animeActivityLog = [];
@@ -326,7 +326,7 @@ async function recordAnimeActivity(plugin, payload = {}) {
   if (plugin.settings.animeActivityLog.length > 420) {
     plugin.settings.animeActivityLog.length = 420;
   }
-  if (typeof plugin.saveSettings === "function") {
+  if (!deferSave && typeof plugin.saveSettings === "function") {
     try {
       await plugin.saveSettings();
     } catch (_) {}

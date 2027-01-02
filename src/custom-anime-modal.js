@@ -2132,6 +2132,7 @@ class CustomAnimeModal extends Modal {
         this.plugin.settings,
         info,
         {
+          arrivalFor: this.plugin,
           isCustom: !bgmSubjectId,
           watchedEpisodes: String(watchedFinal),
           personalScore: personalScore === null ? "" : String(personalScore),
@@ -2182,20 +2183,13 @@ class CustomAnimeModal extends Modal {
         detail: `手动新建自定义动画（${info.state || "在看"}）`
       }).catch(() => {});
 
-      if (typeof this.plugin.refreshOpenDashboardViews === "function") {
-        await this.plugin.refreshOpenDashboardViews();
-      }
+      this.close();
+      await require("./library-arrival").finishImport(this.plugin, result, cn, Notice);
       if (this.onCompleted) {
         await this.onCompleted({ file: result.file, filePath: result.filePath, isEdit: false });
       }
-
-      new Notice(`已创建自定义动画笔记：${result.filePath}`, 6000);
-      this.close();
-
-      const createdFile = result.file || this.app.vault.getAbstractFileByPath(result.filePath);
-      if (createdFile && this.options.openAfterCreate !== false) {
-        const leaf = this.app.workspace.getLeaf(true);
-        await leaf.openFile(createdFile);
+      if (result.file && this.options.openAfterCreate === true) {
+        await this.app.workspace.getLeaf(true).openFile(result.file);
       }
     } catch (err) {
       console.error("[Bangumi Manager] 保存自定义动画失败:", err);

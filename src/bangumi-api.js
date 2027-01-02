@@ -548,6 +548,13 @@ async function getAnimeDetail(url) {
     }
   }
 
+  return animeInfoFromSubject(v0Data, htmlInfo, url);
+}
+
+// Browsing and looking up a subject yield the same public v0 metadata.
+// Accept the original URL and HTML fallback for legacy search/import.
+function animeInfoFromSubject(v0Data, htmlInfo = null, url = "https://bgm.tv/subject/" + v0Data?.id) {
+  const subjectId = getSubjectId(url);
   if (!htmlInfo && !v0Data) {
     return null;
   }
@@ -1541,6 +1548,7 @@ module.exports = {
   parseHtml,
   searchBangumi,
   getAnimeDetail,
+  animeInfoFromSubject,
   getUserRatingForSubject,
   getUserRatingsForSubjects,
   getPublicRatingForSubject,

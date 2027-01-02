@@ -7803,6 +7803,12 @@ function openAnimeDownloadModal(plugin, item, onUpdated) {
       this.renderHeaderMeta();
 
       const headerActions = header.createDiv("curator-dl-header-actions");
+      const online = require("./library-arrival").onlineButton(headerActions,this.plugin,this.item,"curator-dl-btn");
+      if (online) online.onclick = (ev) => {
+        ev.stopPropagation();
+        this.close();
+        require("./library-arrival").chooseSource(this.plugin,this.item);
+      };
       this.modeToggleBtn = headerActions.createEl("button", {
         cls: "curator-dl-btn"
       });

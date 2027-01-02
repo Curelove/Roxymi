@@ -111,6 +111,7 @@ function createIncantation(reduced){
  }
  return {
   bind,advance,invoke,restore,apply,speech,
+  reduceMotion(v){reduced=v;if(v){queued=false;clock=0;speech.value.set(0,0)}},
   get phase(){return clock/DURATION},
   get handTip(){return tipBone?tipBone.localToWorld(tip.set(0,.014,0)):null},
   get eyelid(){return hold(clock,.098,.292,.992,1.252)},

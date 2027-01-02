@@ -2462,7 +2462,16 @@ function renderCatalogSection(plugin, catalogMount, state, helpers) {
     : baseFiltered;
 
   // 3. 排序
-  const sortedItems = sortCatalogItems(searchFiltered, state.sortBy, plugin);
+  const yearOf = it => String(it.year || "").match(/(?:19|20)\d{2}/)?.[0] || "待定";
+  const years = new Map();
+  for (const item of searchFiltered) {
+    const year = yearOf(item);
+    years.set(year, (years.get(year)||0)+1);
+  }
+  if (!years.has(state.catalogYear)) state.catalogYear = "";
+  const sortedItems = sortCatalogItems(state.catalogYear
+    ? searchFiltered.filter(it => yearOf(it) === state.catalogYear)
+    : searchFiltered, state.sortBy, plugin);
 
   // 构建或复用目录区头部与工具栏（确保即时输入搜索时不丢失焦点与输入法组合态）
   let header = catalogMount.querySelector(".curator-catalog-header");
@@ -2484,9 +2493,10 @@ function renderCatalogSection(plugin, catalogMount, state, helpers) {
     const headerControls = header.createDiv("curator-view-controls curator-catalog-header-controls");
     const clearFilterBtn = headerControls.createEl("button", {
       cls: "curator-mini-btn curator-catalog-reset-btn",
-      text: "重置检索与筛选 ×"
+      text: "清除筛选"
     });
     clearFilterBtn.onclick = (e) => {
+      state.catalogYear = "";
       e.preventDefault();
       state.searchQuery = "";
       state.statusFilter = "all";
@@ -2608,18 +2618,21 @@ function renderCatalogSection(plugin, catalogMount, state, helpers) {
 
     toolbar.createDiv("curator-filter-bar");
     toolbar.createDiv("curator-catalog-tagbar");
+    const timeline = catalogMount.createDiv("rx-years");
+    timeline.setAttribute("role","group");
+    timeline.setAttribute("aria-label","按开播年份筛选");
     bodyMount = catalogMount.createDiv("curator-catalog-body-mount");
   }
 
   // 同步头部与工具栏控件状态
   const countBadge = header.querySelector('[data-role="catalog-count-badge"]');
   if (countBadge) {
-    countBadge.textContent = `${activeFilterLabel} · 显示 ${sortedItems.length} / ${allItems.length} 部`;
+    countBadge.textContent = sortedItems.length===allItems.length ? "共 "+allItems.length+" 部" : activeFilterLabel+" · "+sortedItems.length+" / "+allItems.length+" 部";
   }
   const clearFilterBtn = header.querySelector(".curator-catalog-reset-btn");
   if (clearFilterBtn) {
-    clearFilterBtn.style.display =
-      state.searchQuery || (state.statusFilter && state.statusFilter !== "all") ? "inline-flex" : "none";
+    clearFilterBtn.hidden = !(state.catalogYear || state.searchQuery || (state.statusFilter && state.statusFilter !== "all"));
+    clearFilterBtn.style.display = clearFilterBtn.hidden ? "none" : "inline-flex";
   }
   const sortSelect = header.querySelector(".curator-sort-select");
   if (sortSelect && sortSelect.value !== state.sortBy) {
@@ -2734,6 +2747,33 @@ function renderCatalogSection(plugin, catalogMount, state, helpers) {
     }
   }
 
+  const timeline = catalogMount.querySelector(".rx-years");
+  timeline.empty();
+  timeline.hidden = years.size < 2 && !state.catalogYear;
+  if (!timeline.hidden) {
+    const max = Math.max(...years.values());
+    const opts = [...years.keys()].sort((a,b)=>(parseInt(b)||0)-(parseInt(a)||0));
+    // Long histories use a select to avoid adding dozens of rows to narrow windows.
+    if (opts.length > 14) {
+      const select = timeline.createEl("select",{cls:"curator-sort-select"});
+      select.setAttribute("aria-label","开播年份");
+      for (const value of ["",...opts]) {
+        select.createEl("option",{value,text:value ? value+" · "+years.get(value)+" 部" : "全部年份"});
+      }
+      select.value=state.catalogYear;
+      select.onchange=()=>{state.catalogYear=select.value;renderCatalogSection(plugin,catalogMount,state,helpers)};
+    } else for(const value of ["",...opts]){
+      const btn=timeline.createEl("button",{cls:"rx-year",type:"button"});
+      if(value) btn.createEl("i").style.height=(4+Math.round(17*years.get(value)/max))+"px";
+      btn.createSpan({text:value || "全部年份"});
+      btn.title=value ? value+" · "+years.get(value)+" 部" : "取消年份限制";
+      btn.setAttribute("aria-pressed",String(value===state.catalogYear));
+      btn.onclick=()=>{
+        state.catalogYear=state.catalogYear===value?"":value;
+        renderCatalogSection(plugin,catalogMount,state,helpers);
+      };
+    }
+  }
   const pendingCatalogAnim = state._nextCatalogAnim || null;
   state._nextCatalogAnim = null;
 
@@ -2840,7 +2880,7 @@ function refreshItemLocalInspectCache(item, opts = {}) {
 
 /**
  * 构建「全部番剧」卡片底栏主按钮：本地有下一集可播时显示「播第 X 集」，
- * 若「在看」且移动端或命中明确在线/云端直跳源时显示紧凑「看第 X 集」，否则显示「随记」
+ * 没有本地下一集时始终可在线选集。样例保留随记。
  */
 function createGalleryPrimaryQuietButton(plugin, item, docRef) {
   const doc = docRef || (typeof document !== "undefined" ? document : null);
@@ -2876,28 +2916,19 @@ function createGalleryPrimaryQuietButton(plugin, item, docRef) {
     }
   }
 
-  if (item && !item.isSamplePreviewItem && item.state === "在看" && (totalNum <= 0 || watched < totalNum)) {
-    const nextEpNum = watched + 1;
-    const watchAct = instantWatchRouter.peekBestWatchAction(plugin, item, nextEpNum);
-    if (watchAct && (watchAct.canDirectLaunch || isMobileEnv())) {
-      btn.className = "curator-gallery-quiet-link is-play";
-      btn.textContent = `看第 ${nextEpNum} 集`;
-      btn.title = `${watchAct.label || `观看第 ${nextEpNum} 集`}（长按或右键可换源）`;
-      btn.dataset.galleryAction = "play-next";
-      btn.dataset.playEp = String(nextEpNum);
-      btn.onclick = async (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const epToPlay = Number(btn.dataset.playEp) || nextEpNum;
-        await reviewStudioService.launchVideoAtEpisodeAndTimestamp(plugin, item, {
-          episode: epToPlay,
-          timestamp: "",
-          triggerBtn: btn,
-          sourceRoot: btn.closest(".bm7-root")
-        });
-      };
-      return btn;
-    }
+  if (item && !item.isSamplePreviewItem) {
+    const arrival = require("./library-arrival");
+    btn.className = "curator-gallery-quiet-link rx-online";
+    btn.textContent = "在线观看";
+    btn.title = "选择集数和观看方式";
+    btn.setAttribute("aria-label", item.name+"，在线观看，选择集数和来源");
+    btn.dataset.galleryAction = "online";
+    btn.onclick = e => {
+      e.preventDefault();
+      e.stopPropagation();
+      arrival.chooseSource(plugin,item,btn);
+    };
+    return btn;
   }
 
   btn.className = `curator-gallery-quiet-link ${reviewCount > 0 ? "has-reviews" : ""}`.trim();
@@ -3162,6 +3193,8 @@ function renderCatalogGalleryMode(plugin, container, items, state, helpers, cata
 
     const showGalleryCardMenu = (ev) => {
       const menu = new Menu();
+      if (!item.isSamplePreviewItem) menu.addItem(mi=>mi.setTitle("在线观看 · 选集和换源").setIcon("play").onClick(() =>
+        require("./library-arrival").chooseSource(plugin,item,card)));
       menu.addItem((mi) =>
         mi.setTitle(reviewCount > 0 ? `观片手札 (${reviewCount})` : "打开观片手札").setIcon("message-square").onClick(() => {
           reviewStudioService.openAnimeReviewStudioModal(plugin, item);
@@ -3622,6 +3655,7 @@ function renderCatalogIndexMode(plugin, container, items, state, helpers, catalo
       });
     }
 
+    require("./library-arrival").onlineButton(colTitle,plugin,item,"curator-table-action-btn");
     // 4. 番季与制作公司
     const colSeason = row.createDiv("col-season");
     colSeason.createDiv({
@@ -6345,6 +6379,7 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     container._cleanupTopbarPriority = null;
   }
 
+  container._bm9RcDispose?.();
   container.empty();
   container.addClass("curator-desk-root");
   v07Themes.applyTheme(container, v07Adapters.getAppearance(plugin));
@@ -6595,8 +6630,8 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
       cls: "curator-top-btn is-add-anime-entry"
     });
     addAnimeBtn.dataset.topAction = "add-anime";
-    addAnimeBtn.setAttribute("aria-label", "收录新番（多源搜索、账号批量导入或手动新建）");
-    addAnimeBtn.title = "收录新番：支持 Bangumi / AniList / MyAnimeList 搜索建档、账号批量导入与手动新建";
+    addAnimeBtn.setAttribute("aria-label", "收录新番（搜索、随机一部、批量导入或手动新建）");
+    addAnimeBtn.title = "收录番剧 · 可随机一部，或通过 Bangumi / AniList / MyAnimeList 搜索、批量导入和手动新建";
     addAnimeBtn.appendChild(v07Core.icon("plus", 15));
     if (isMobileTopbar) {
       addAnimeBtn.createSpan({ text: "收录" });
@@ -7721,6 +7756,7 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
       effectiveWorkspaceMode === "desk" ? "is-workspace-pane-active" : "is-workspace-pane-hidden"
     }`
   );
+  require("./anime-news.js").mountAnimeNews(deskMount, plugin);
   const v07StageMount = deskMount.createDiv("bm7-stage-mount");
   const deskDetailMount = deskMount.createDiv("curator-desk-detail-host");
   const catalogMount = workspaceStage.createDiv(
@@ -8075,6 +8111,7 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
     }
     const targetMode = validModes.includes(nextMode) ? nextMode : "desk";
     const prevMode = state.workspaceMode;
+    if (prevMode === "ratings" && targetMode !== "ratings") container._bm9RcDispose?.();
     const orderedModes = getOrderedWorkspaceModes();
     const prevIdx = orderedModes.indexOf(prevMode);
     const nextIdx = orderedModes.indexOf(targetMode);
@@ -8132,6 +8169,7 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
       syncPaneVis(gameMount, "game");
 
       if (targetMode === "catalog") {
+        if (switchOpts.searchQuery !== undefined || switchOpts.statusFilter !== undefined) state.catalogYear = "";
         renderCatalogSection(plugin, catalogMount, state, runtimeHelpers);
       } else if (targetMode === "ratings") {
         renderRatingsPane(switchOpts.focusItem || null);
@@ -8305,6 +8343,7 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
   const renderRatingsPane = (focusItem = null) => {
     v08RatingCompare.renderRatingCompareWorkspace(ratingsMount, {
       plugin,
+      stateOwner: container,
       items: state.items || [],
       focusItem,
       getCover: (it) => {
@@ -8331,6 +8370,29 @@ async function renderCuratorDesk(plugin, container, options = {}, helpers = {}) 
       },
       service: multiSiteRatingService
     });
+  };
+  runtimeHelpers.insertAnime = (owner, item) => {
+    if (owner!==plugin || container._deskRuntime!==runtimeHelpers) return;
+    const y = plugin.getDashboardScrollParent(container);
+    const top = y?.scrollTop;
+    const live = state.items;
+    const placeholder = live.some(it=>it.isSamplePreviewItem);
+    if (placeholder) live.splice(0);
+    const idx = live.findIndex(it=>it.file?.path===item.file.path);
+    if (idx<0) live.push(item);
+    else Object.assign(live[idx],item);
+    updateTopbarMetricsInPlace(plugin,container,state);
+    renderQuickRibbon({preferCache:true});
+    const ctrl=v07StageMount._bm7StageController;
+    if (ctrl && !placeholder && live.length>1) ctrl.applyItemMutation(item,{added:true});
+    else refreshV07Stage();
+    if (state.workspaceMode==="catalog") renderCatalogSection(plugin,catalogMount,state,runtimeHelpers);
+    if (state.workspaceMode==="ratings") renderRatingsPane();
+    if (y) y.scrollTop=top;
+  };
+  runtimeHelpers.refreshPlayback = owner => {
+    if (owner !== plugin || container._deskRuntime !== runtimeHelpers) return;
+    v07StageMount._bm7StageController?.refreshPlayback?.();
   };
   runtimeHelpers.applyPreferences = (owner, patch) => {
     if (plugin !== owner || container._deskRuntime !== runtimeHelpers) return;
@@ -10039,7 +10101,8 @@ function getCuratorDeskStyles() {
     "  .curator-dl-ep-actions-col > button{min-height:34px !important;padding:4px 10px !important;}",
     "}",
     ".curator-download-modal.is-mobile-download .curator-dl-chips-row,.curator-download-modal.is-mobile-download .curator-dl-subgroup-bar{flex-wrap:nowrap !important;overflow-x:auto !important;-webkit-overflow-scrolling:touch;scrollbar-width:none;}",
-    ".curator-download-modal.is-mobile-download .curator-dl-chips-row > *,.curator-download-modal.is-mobile-download .curator-dl-subgroup-bar > *{flex:0 0 auto !important;white-space:nowrap !important;}"
+    ".curator-download-modal.is-mobile-download .curator-dl-chips-row > *,.curator-download-modal.is-mobile-download .curator-dl-subgroup-bar > *{flex:0 0 auto !important;white-space:nowrap !important;}",
+    require("./library-styles")
   ].join("\n");
 }
 

@@ -834,10 +834,16 @@ async function createAnimeNote(app, settings, info, options = {}) {
     info,
     options
   );
-  const file = await app.vault.create(
-    filePath,
-    content
-  );
+  const cancel = options.arrivalFor
+    ? require("./library-arrival").expectCreate(options.arrivalFor, filePath, content)
+    : null;
+  let file;
+  try {
+    file = await app.vault.create(filePath, content);
+  } catch (err) {
+    cancel?.();
+    throw err;
+  }
   return {
     created: true,
     filePath: file.path,
